@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "FortRush"
 include(":app")
- 
+include(":lan-prototype")
