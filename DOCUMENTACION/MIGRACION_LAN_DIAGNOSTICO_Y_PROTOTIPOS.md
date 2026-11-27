@@ -7,7 +7,7 @@
 
 Se autorizó probar en aislamiento el descubrimiento LAN/WebSocket y ejecutar el motor de combate JavaScript original en Android. No se cambió el código de la partida principal, la interfaz de juego, la simulación de producción, sus valores de balance ni el servicio Cloudflare. Este prototipo no implementa todavía matchmaking LAN, reconexión, partidas recuperables ni entrega de recompensas.
 
-Se mantienen las decisiones originales del proyecto. En particular: si Android mata por completo el proceso host y se pierde el estado autoritativo, la partida se cancela sin monedas; solo se intentan 30 segundos de reconexión cuando el host aún conserva el estado en memoria. El resultado definitivo y la recompensa pendiente deben sobrevivir a esos 30 segundos y conservarse para recuperarlos después. La búsqueda de rival no caduca; al cumplir 30 segundos solo debe mostrarse un aviso, y los timeouts se limitan a una operación, conexión o reserva individual.
+Se mantienen las decisiones originales del proyecto. En particular: si Android mata por completo el proceso host y se pierde el estado autoritativo, la partida se cancela sin monedas; solo se intentan 30 segundos de reconexión cuando el host aún conserva el estado en memoria. El resultado definitivo y la recompensa pendiente deben sobrevivir a esos 30 segundos y conservarse para recuperarlos después. La búsqueda de rival no caduca; al cumplir 30 segundos solo debe mostrarse un aviso, y los timeouts se limitan a una operación, conexión o reserva individual. La usuaria reportó ahora pruebas iniciales de hotspot y motor; el detalle y la limitación del emulador están en `DOCUMENTACION/MIGRACION_LAN/REGISTRO_PRUEBAS_FISICAS.md`.
 
 ## Estado de Git y preservación
 
@@ -29,12 +29,12 @@ El manifiesto aislado declara `INTERNET`, `CHANGE_WIFI_MULTICAST_STATE` y `ACCES
 
 - Compilación y empaquetado del módulo en variante Release.
 - Prueba instrumentada en emulador API 37: handshake WebSocket y mensajes cliente→host y host→cliente.
-- La APK de pruebas Release se generó en `lan-prototype/build/outputs/apk/release/lan-prototype-release.apk` (4.582.406 bytes); el APK incluye QuickJS y los dos módulos originales del motor.
-- Prueba instrumentada: 2 pruebas, 0 fallos, 0 omitidas; informe en `lan-prototype/build/reports/androidTests/connected/release/index.html`.
+- La APK Release más reciente se generó en `lan-prototype/build/outputs/apk/release/lan-prototype-release.apk` (4.584.530 bytes); incluye QuickJS y los dos módulos originales del motor.
+- Pruebas instrumentadas actualizadas en emulador API 37 el 27/11: 3 pruebas, 0 fallos, 0 omitidas (2 de motor y 1 WebSocket); informe en `lan-prototype/build/reports/androidTests/connected/release/index.html`.
 
 ### Aún no comprobado
 
-El emulador no sustituye dos teléfonos. No se ha verificado descubrimiento NSD ni tráfico entre dispositivos físicos, sin Internet, en router doméstico ni usando el punto de acceso móvil. Tampoco se ha probado denegar el permiso en Android 17, reconexión, suspensión de pantalla, cambio de Wi‑Fi, firewall/aislamiento de clientes ni latencia bajo carga.
+El emulador no sustituye dos teléfonos. Se reportó que emulador/PC como host y móvil físico como cliente falla con `EHOSTUNREACH`, mientras que invertir roles en el hotspot funciona. La causa probable es que el teléfono no tiene ruta a la IP privada/NAT que anuncia el host emulado; no prueba un defecto entre dos móviles. No se ha verificado todavía el transporte entre dos Android físicos. Tampoco se ha probado denegar el permiso en Android 17, reconexión, suspensión de pantalla, cambio de Wi‑Fi, firewall/aislamiento de clientes ni latencia bajo carga.
 
 ### Prueba física que debe hacerse
 
@@ -60,12 +60,12 @@ El prototipo empaqueta `match-engine.mjs` y `match-balance.mjs` directamente des
 
 - La APK Release contiene `libquickjs.so` para `arm64-v8a`, `armeabi-v7a`, `x86` y `x86_64`.
 - Contiene ambos módulos originales y los archivos de caso/resultado de paridad.
-- La prueba instrumentada compara el JSON exacto del motor original ejecutado por Node con el resultado en QuickJS Android para el fixture determinista actual: coincidencia exacta.
+- La prueba instrumentada compara JSON exacto Node/QuickJS para seis trazas deterministas: tropas y flechas, cañón/área/proyectiles, rotura de muro y recompensa, empate de muerte súbita, duplicados/acción inválida/venta y rendición. La ejecución Release del 27/11 pasó: los seis JSON coinciden exactamente y repetir toda la matriz en QuickJS produce el mismo JSON.
 - `:lan-prototype:connectedReleaseAndroidTest` y `:lan-prototype:assembleRelease` terminaron con `BUILD SUCCESSFUL` en emulador API 37.
 
 ### Límites
 
-La paridad cubre un fixture de traza, no todas las acciones, fases, reglas ni miles de semillas. No se midieron tiempo de ticks, memoria, consumo ni tamaño diferencial en teléfonos reales de gama baja. Aún hay que revisar con más casos los recursos JavaScript usados por el motor y el comportamiento del puente cuando el estado se serializa repetidamente. QuickJS-KT reduce el coste de portar reglas y evita dos implementaciones divergentes, pero es una dependencia pequeña con mantenimiento concentrado; su estabilidad y compatibilidad futura deben vigilarse. La APK de laboratorio demuestra empaquetado Release, no constituye una evaluación completa de publicación ni endurecimiento.
+La paridad automatizada cubre seis escenarios, no todas las acciones, fases, reglas ni miles de semillas. No se midieron tiempo de ticks, memoria, consumo ni tamaño diferencial en teléfonos reales de gama baja. Aún hay que revisar con más casos los recursos JavaScript usados por el motor y el comportamiento del puente cuando el estado se serializa repetidamente. QuickJS-KT reduce el coste de portar reglas y evita dos implementaciones divergentes, pero es una dependencia pequeña con mantenimiento concentrado; su estabilidad y compatibilidad futura deben vigilarse. La APK de laboratorio demuestra empaquetado Release, no constituye una evaluación completa de publicación ni endurecimiento.
 
 ### Recomendación provisional
 
@@ -86,6 +86,14 @@ La liquidación actual es `settleMatchProfiles` en `profile-api.mjs`, llamada de
 Plan, todavía no implementado: cada dispositivo conservará en almacenamiento persistente local el resultado final/recompensa pendiente con un `matchId` estable. Se conserva hasta que el backend confirme la liquidación; 30 segundos solo es el intento inmediato, no el plazo de borrado. Cuando vuelve Internet, se usaría una ruta autenticada nueva o ampliada en el Worker para validar la identidad Firebase, validar el esquema/participantes, y llamar a la liquidación transaccional existente. Los reintentos con el mismo `matchId` deben devolver el ledger previo y nunca sumar monedas dos veces. La sincronización es posterior a la partida y no conecta Cloudflare con el tráfico LAN activo.
 
 Un resultado creado offline por un host Android no se puede verificar criptográficamente solo por tener Firebase Auth: la identidad valida quién presenta la solicitud, no que el combate declarado haya ocurrido. No se debe enviar una afirmación unilateral del host a un endpoint privilegiado como si fuera confiable. Antes de implementar recompensas LAN habrá que fijar una política de confianza/validación (por ejemplo, coincidencia de recibos enviados por ambos jugadores y límites contra abuso) y documentar el riesgo residual de colusión. Las reglas de Firestore permanecen cerradas. No se ha añadido endpoint ni cambiado Firebase.
+## Resultados físicos iniciales reportados el 27/11/2026
+
+- PC/emulador host → móvil físico cliente, hotspot: `EHOSTUNREACH` (fallo en una topología que incluye emulador).
+- Móvil físico host → PC/emulador cliente, hotspot: funcionó.
+- Motor JS frente a Node: equivalencia exacta en el móvil físico y en el emulador para los casos ejecutados entonces.
+- Solo hay un móvil físico disponible; la prueba móvil↔móvil sigue pendiente y es obligatoria.
+- Diagnóstico probable: NAT/red virtual del emulador hace que el host emulado no sea direccionable desde el móvil. Esta hipótesis y fuentes oficiales de Android están detalladas en `DOCUMENTACION/MIGRACION_LAN/REGISTRO_PRUEBAS_FISICAS.md`. No se cambió la arquitectura para acomodar el emulador.
+
 ## Errores encontrados y correcciones durante el prototipo
 
 - QuickJS no tenía `structuredClone`; la primera paridad no pudo ejecutar el motor sin compatibilidad adicional. Se añadió un clon JSON limitado al estado serializable del fixture y se comprobó igualdad exacta.

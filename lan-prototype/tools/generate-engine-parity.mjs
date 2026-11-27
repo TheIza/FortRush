@@ -13,10 +13,20 @@ try {
   }
   fs.copyFileSync(path.join(assetDir, "parity-entry.mjs"), path.join(temp, "parity-entry.mjs"));
   const { runParityTrace } = await import(pathToFileURL(path.join(temp, "parity-entry.mjs")));
-  const input = JSON.parse(fs.readFileSync(path.join(assetDir, "parity-case.json"), "utf8"));
-  const expected = JSON.stringify(runParityTrace(input));
+  const inputs = JSON.parse(fs.readFileSync(path.join(assetDir, "parity-case.json"), "utf8"));
+  if (!Array.isArray(inputs) || inputs.length < 2) throw new Error("Expected a matrix with multiple parity cases");
+  const outputs = inputs.map((input) => {
+    const first = JSON.stringify(runParityTrace(input));
+    const second = JSON.stringify(runParityTrace(input));
+    if (first !== second) throw new Error(`Non-deterministic Node output for ${input.id}`);
+    return JSON.parse(first);
+  });
+  const expected = JSON.stringify(outputs);
   fs.writeFileSync(path.join(assetDir, "parity-expected.json"), expected + "\n");
-  process.stdout.write(expected + "\n");
+  process.stdout.write(JSON.stringify({
+    deterministic: true,
+    scenarios: inputs.map((input) => input.id)
+  }) + "\n");
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }

@@ -2,6 +2,8 @@
 
 **Objetivo de este documento:** condiciones que deben cumplirse antes de llamar terminado al modo LAN. El prototipo de laboratorio actual no cumple todavía este conjunto; varios criterios requieren implementación y pruebas físicas.
 
+**Avance reportado (27/11/2026):** se considera provisionalmente viable avanzar con NSD, WebSockets y QuickJS. El motor tiene seis trazas deterministas comparadas Node↔QuickJS en Release y el loopback WebSocket pasó en emulador. PC/emulador host→móvil cliente falló EHOSTUNREACH; al invertir roles funcionó. La prueba dos móviles físicos sigue pendiente obligatoria; por tanto los criterios LAN físicos no se marcan como superados.
+
 ## A. Red local y aislamiento
 
 - [ ] Dos dispositivos Android compatibles se descubren mediante NSD en la misma Wi‑Fi.

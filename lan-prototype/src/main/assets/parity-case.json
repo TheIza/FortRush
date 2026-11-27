@@ -1,17 +1,113 @@
-{
-  "matchId": "lan-parity-fixed-001",
-  "startedAtServerMs": 1700000000000,
-  "stepsMs": [1000, 5000, 10000, 20000],
-  "map": {
-    "seed": "parity-seed",
-    "width": 1000,
-    "height": 1000,
-    "path": {
-      "points": [{"x":0,"y":1000},{"x":250,"y":750},{"x":500,"y":500},{"x":750,"y":250},{"x":1000,"y":0}],
-      "cumLen": [0,353.5533905932738,707.1067811865476,1060.6601717798212,1414.213562373095],
-      "totalLength": 1414.213562373095,
-      "width": 80
+[
+  {
+    "id": "mixed-troops-arrow",
+    "matchId": "lan-parity-mixed-001",
+    "startedAtServerMs": 1700000000000,
+    "stepsMs": [1000, 5000, 10000, 20000],
+    "map": {
+      "seed": "parity-seed-mixed",
+      "width": 1000,
+      "height": 1000,
+      "path": {
+        "points": [{"x":0,"y":1000},{"x":250,"y":750},{"x":500,"y":500},{"x":750,"y":250},{"x":1000,"y":0}],
+        "cumLen": [0,353.5533905932738,707.1067811865476,1060.6601717798212,1414.213562373095],
+        "totalLength": 1414.213562373095,
+        "width": 80
+      },
+      "slots": [{"id":"p1-slot","x":500,"y":500,"owner":1}]
     },
-    "slots": [{"id":"p1-slot","x":500,"y":500,"owner":1}]
+    "towers": [{"slotId":"p1-slot","ownerPlayerNumber":1,"card":"arrow_tower","cost":100,"nextShotAtElapsedMs":0}],
+    "actions": [
+      {"type":"deploy","playerNumber":1,"card":"espadachin","position":300,"actionId":"mixed-p1","atElapsedMs":0},
+      {"type":"deploy","playerNumber":2,"card":"escudero","position":1100,"actionId":"mixed-p2","atElapsedMs":0}
+    ]
+  },
+  {
+    "id": "cannon-area-and-projectiles",
+    "matchId": "lan-parity-cannon-002",
+    "startedAtServerMs": 1700001000000,
+    "stepsMs": [1000, 2000, 4000, 8000],
+    "map": {
+      "seed": "parity-seed-cannon",
+      "width": 1000,
+      "height": 1000,
+      "path": {"points":[{"x":0,"y":500},{"x":1000,"y":500}],"cumLen":[0,1000],"totalLength":1000,"width":100},
+      "slots": [{"id":"cannon-slot","x":500,"y":420,"owner":1}]
+    },
+    "towers": [{"slotId":"cannon-slot","ownerPlayerNumber":1,"card":"cannon_tower","cost":130,"nextShotAtElapsedMs":0}],
+    "actions": [
+      {"type":"deploy","playerNumber":2,"card":"espadachin","position":680,"actionId":"cannon-p2-sword","atElapsedMs":0},
+      {"type":"deploy","playerNumber":2,"card":"escudero","position":720,"actionId":"cannon-p2-shield","atElapsedMs":0}
+    ]
+  },
+  {
+    "id": "wall-break-reward-and-gate-stop",
+    "matchId": "lan-parity-wall-003",
+    "startedAtServerMs": 1700002000000,
+    "stepsMs": [5000, 15000, 30000, 40000],
+    "map": {
+      "seed": "parity-seed-wall",
+      "width": 1000,
+      "height": 1000,
+      "path": {"points":[{"x":0,"y":500},{"x":1000,"y":500}],"cumLen":[0,1000],"totalLength":1000,"width":100},
+      "slots": []
+    },
+    "towers": [],
+    "actions": [
+      {"type":"deploy","playerNumber":1,"card":"espadachin","position":450,"actionId":"wall-p1-sword","atElapsedMs":0}
+    ]
+  },
+  {
+    "id": "sudden-death-equal-walls-draw",
+    "matchId": "lan-parity-sudden-death-004",
+    "startedAtServerMs": 1700003000000,
+    "stepsMs": [240000, 241500, 243000],
+    "map": {
+      "seed": "parity-seed-overtime",
+      "width": 1000,
+      "height": 1000,
+      "path": {"points":[{"x":0,"y":500},{"x":1000,"y":500}],"cumLen":[0,1000],"totalLength":1000,"width":100},
+      "slots": []
+    },
+    "towers": [],
+    "actions": []
+  },
+  {
+    "id": "duplicate-invalid-actions-and-sale",
+    "matchId": "lan-parity-actions-005",
+    "startedAtServerMs": 1700004000000,
+    "stepsMs": [0, 500, 3000, 5000],
+    "map": {
+      "seed": "parity-seed-actions",
+      "width": 1000,
+      "height": 1000,
+      "path": {"points":[{"x":0,"y":500},{"x":1000,"y":500}],"cumLen":[0,1000],"totalLength":1000,"width":100},
+      "slots": [{"id":"sale-slot","x":350,"y":420,"owner":1}]
+    },
+    "towers": [{"slotId":"sale-slot","ownerPlayerNumber":1,"card":"arrow_tower","cost":100,"nextShotAtElapsedMs":0}],
+    "actions": [
+      {"type":"deploy","playerNumber":1,"card":"espadachin","position":300,"actionId":"duplicate-action","atElapsedMs":0},
+      {"type":"deploy","playerNumber":1,"card":"espadachin","position":300,"actionId":"duplicate-action","atElapsedMs":500},
+      {"type":"deploy","playerNumber":2,"card":"espadachin","position":300,"actionId":"invalid-opponent-position","atElapsedMs":500},
+      {"type":"sell","playerNumber":1,"slotId":"sale-slot","actionId":"sell-slot-once","atElapsedMs":3000}
+    ]
+  },
+  {
+    "id": "surrender-final-result",
+    "matchId": "lan-parity-surrender-006",
+    "startedAtServerMs": 1700005000000,
+    "stepsMs": [0, 1000, 25000, 30000],
+    "map": {
+      "seed": "parity-seed-surrender",
+      "width": 1000,
+      "height": 1000,
+      "path": {"points":[{"x":0,"y":500},{"x":1000,"y":500}],"cumLen":[0,1000],"totalLength":1000,"width":100},
+      "slots": []
+    },
+    "towers": [],
+    "actions": [
+      {"type":"deploy","playerNumber":1,"card":"escudero","position":300,"actionId":"surrender-p1-shield","atElapsedMs":0},
+      {"type":"surrender","playerNumber":2,"actionId":"surrender-p2","atElapsedMs":25000}
+    ]
   }
-}
+]

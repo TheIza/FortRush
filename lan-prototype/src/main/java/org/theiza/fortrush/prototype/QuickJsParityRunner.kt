@@ -15,7 +15,7 @@ internal object QuickJsParityRunner {
             val asset = if (name.startsWith("match-")) "engine/$path" else path
             context.assets.open(asset).bufferedReader().use { it.readText() }
         }
-        val fixture = context.assets.open("parity-case.json").bufferedReader().use { it.readText() }
+        val fixtures = context.assets.open("parity-case.json").bufferedReader().use { it.readText() }
         val expected = context.assets.open("parity-expected.json").bufferedReader().use { it.readText().trim() }
         var emitted: String? = null
         val loader = moduleLoader {
@@ -24,10 +24,10 @@ internal object QuickJsParityRunner {
         }
         val actual = quickJs(moduleLoader = loader) {
             evaluate<Unit>("globalThis.structuredClone = value => JSON.parse(JSON.stringify(value)); void 0;", filename = "compat.js")
-            function<String, String>("readFixture") { fixture }
+            function<String, String>("readFixtures") { fixtures }
             function<String, Unit>("emitResult") { emitted = it }
             evaluate<Any?>(
-                "import { runParityTrace } from './parity-entry.mjs'; emitResult(JSON.stringify(runParityTrace(JSON.parse(readFixture('fixture'))))); void 0;",
+                "import { runParityTrace } from './parity-entry.mjs'; const cases = JSON.parse(readFixtures('cases')); emitResult(JSON.stringify(cases.map(runParityTrace))); void 0;",
                 filename = "entry.mjs",
                 asModule = true
             )
