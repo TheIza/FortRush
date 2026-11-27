@@ -1,7 +1,7 @@
 # Migración del multijugador: diagnóstico y prototipos
 
 **Fecha:** 27 de noviembre de 2026
-**Estado:** prototipos técnicos A y B completados en rama independiente. Migración completa NO iniciada. Cloudflare sigue intacto.
+**Estado (actualizado 27 de noviembre de 2026):** prototipos técnicos A y B completados en rama independiente. La migración completa NO ha comenzado. El producto tendrá modo LAN como prioridad y conservará Cloudflare para el modo online futuro y servicios actuales de cuenta/recompensas.
 
 ## Alcance y límites
 
@@ -71,14 +71,21 @@ La paridad cubre un fixture de traza, no todas las acciones, fases, reglas ni mi
 
 Mantener el motor en JavaScript dentro de QuickJS para el siguiente prototipo de integración, porque ya se ejecutó en Android Release con paridad exacta en el caso probado y conserva una sola fuente de reglas. Antes de adoptarlo en la migración completa: ampliar pruebas diferenciales deterministas para acciones/fases y fallos, medir varios minutos de simulación en teléfonos físicos y revisar mantenimiento/licencias/ABI de la dependencia. Si aparece inestabilidad o coste de rendimiento, preparar una migración a Kotlin con pruebas diferenciales que compare cada evento y estado con el motor JS. **No se ha migrado el motor a Kotlin.**
 
-## Dependencias actuales de Cloudflare, Firebase y Firestore
+## Modos de juego y servicios: decisión actualizada
 
-Cloudflare sigue siendo una dependencia operativa de producción. La app `NicknameRepository` usa Worker para leer el perfil, comprobar disponibilidad y guardar/cambiar apodos. El Worker también carga nombres de rivales, gestiona matchmaking/partidas, registra resultados y liquida recompensas.
+FortRush conservará dos modalidades a largo plazo: **LAN local** y **online**. El trabajo actual se limita al modo LAN; Cloudflare no se elimina, no se modifica y no participa en matchmaking, combate, temporizadores ni sincronización de la sesión LAN. No habrá fallback automático de LAN a Cloudflare. El botón Jugar y la interfaz existentes quedan orientados al modo local; no se añade selector de modalidades ahora.
 
-`firestore.rules` permite que un usuario autenticado lea únicamente su propio documento `Usuarios/{uid}`; bloquea escrituras de clientes y bloquea la colección `Apodos` y cualquier otro acceso. La API de Cloudflare verifica Firebase Auth y usa una credencial privada de servicio fuera del APK para realizar operaciones privilegiadas. La reserva de apodos y la actualización de monedas/resultados se protegen con transacciones Firestore; un ledger por partida permite que una repetición no duplique las recompensas. La cola de recompensas pendiente también se conserva en el almacenamiento del Durable Object y se reintenta mediante alarmas; Firestore conserva el ledger/resultado de liquidación.
+El modo online futuro conservará la infraestructura Cloudflare existente. Firebase, Firestore y la API actual de perfiles/apodos también se conservan.
 
-Por lo tanto, quitar Cloudflare ahora dejaría sin backend seguro el registro/cambio de apodo y la concesión de recompensas. No se deben reemplazar por escrituras directas desde Android ni abrir reglas de Firestore: el cliente podría apropiarse de apodos o falsificar monedas/progreso. Una alternativa requeriría elegir y configurar un backend confiable compatible con el requisito de coste cero, o rediseñar funciones. No se hicieron esos cambios ni se modificaron las reglas. Cualquier cambio importante de infraestructura Firebase debe aprobarse antes de implementarlo. Cloudflare no se elimina en esta etapa.
+La app `NicknameRepository` usa Worker para leer el perfil, comprobar disponibilidad y guardar/cambiar apodos. Firestore deja que un usuario autenticado lea únicamente su documento `Usuarios/{uid}` y bloquea escrituras de clientes, la colección `Apodos` y los demás accesos. La API usa credencial de servicio solo en backend. No abrir reglas ni escribir saldos desde Android.
 
+### Recompensas LAN offline: reutilización posible y límite de seguridad
+
+La liquidación actual es `settleMatchProfiles` en `profile-api.mjs`, llamada desde el Durable Object de una partida online. **No existe hoy una ruta HTTP pública para sincronizar el resultado de una partida LAN.** La función existente hace una transacción Firestore que actualiza perfiles y crea `ResultadosPartida/{matchId}`; ese ledger hace idempotente un reintento. La cola online `pendingMatchRewards` se guarda en el Durable Object y se reintenta con alarmas.
+
+Plan, todavía no implementado: cada dispositivo conservará en almacenamiento persistente local el resultado final/recompensa pendiente con un `matchId` estable. Se conserva hasta que el backend confirme la liquidación; 30 segundos solo es el intento inmediato, no el plazo de borrado. Cuando vuelve Internet, se usaría una ruta autenticada nueva o ampliada en el Worker para validar la identidad Firebase, validar el esquema/participantes, y llamar a la liquidación transaccional existente. Los reintentos con el mismo `matchId` deben devolver el ledger previo y nunca sumar monedas dos veces. La sincronización es posterior a la partida y no conecta Cloudflare con el tráfico LAN activo.
+
+Un resultado creado offline por un host Android no se puede verificar criptográficamente solo por tener Firebase Auth: la identidad valida quién presenta la solicitud, no que el combate declarado haya ocurrido. No se debe enviar una afirmación unilateral del host a un endpoint privilegiado como si fuera confiable. Antes de implementar recompensas LAN habrá que fijar una política de confianza/validación (por ejemplo, coincidencia de recibos enviados por ambos jugadores y límites contra abuso) y documentar el riesgo residual de colusión. Las reglas de Firestore permanecen cerradas. No se ha añadido endpoint ni cambiado Firebase.
 ## Errores encontrados y correcciones durante el prototipo
 
 - QuickJS no tenía `structuredClone`; la primera paridad no pudo ejecutar el motor sin compatibilidad adicional. Se añadió un clon JSON limitado al estado serializable del fixture y se comprobó igualdad exacta.
@@ -88,12 +95,12 @@ Por lo tanto, quitar Cloudflare ahora dejaría sin backend seguro el registro/ca
 
 ## Plan actualizado después de los prototipos
 
-1. **Ahora: prueba física A** en dos Android, primero misma Wi‑Fi, luego red local sin Internet y punto de acceso. No integrar hasta conocer esos resultados.
-2. **Ahora: ampliar prototipo B** con una matriz de fixtures de combate deterministas y medir uso/tiempo en teléfono físico; no alterar el motor original.
-3. **Diseño de arquitectura tras las pruebas:** precisar host/cliente, autoridad y desconexiones, identidad LAN, retorno a partida en 30 segundos si el host vive, cancelación sin premio al morir el proceso host, sincronización/reloj y estado de resultados pendientes persistente.
-4. **Resolver el límite Firebase/Cloudflare antes de portar funcionalidades de perfil y recompensas.** Proponer una opción sin coste y sus límites; pedir autorización si exige cambios importantes en Firebase. Mantener Firestore protegido.
-5. Solo después de revisar los resultados y recibir autorización explícita, planificar migración completa, por incrementos y con pruebas de regresión. La app de producción permanece intacta hasta entonces.
-
+1. Ejecutar las pruebas físicas A pendientes en dos Android: misma Wi‑Fi, misma red sin salida a Internet y punto de acceso. Registrar versiones, permisos, resultado y fallos. No dar por validado LAN solo por el emulador.
+2. Ampliar la paridad del prototipo B con trazas deterministas de acciones/fases y medir tiempo/memoria en un teléfono real. Reutilizar motor y balance comunes; no duplicar las reglas.
+3. Definir la separación mínima de transporte: LAN (NSD + WebSocket local) para búsqueda/sesión local y Cloudflare intacto para online futuro. Sin selector, fallback online, ni llamada de Cloudflare durante una partida LAN.
+4. Diseñar LAN: host autoritativo; búsqueda indefinida con aviso informativo a los 30 s; reconexión de 30 s solo si el host aún vive y mantiene estado; al morir el proceso host se cancela sin premio. No persistir cada tick.
+5. Diseñar resultado LAN persistente en cada dispositivo y sincronización tardía. Reutilizar el ledger/transacción `settleMatchProfiles` detrás de una ruta segura aún inexistente; decidir cómo validar resultados offline y colusión antes de aceptar monedas. Mantener Cloudflare para API de sincronización y modo online, y Firestore cerrado a escrituras cliente.
+6. Revisar estimación y alcance para terminar, estabilizar y probar LAN primero; no iniciar modo online ni nuevas funcionalidades hasta que LAN cumpla sus criterios de aceptación y la usuaria autorice el siguiente bloque.
 ## Decisiones originales preservadas
 
 Este informe no sustituye ni reduce los requisitos del prompt inicial de migración (incluidas sus 30 decisiones), las especificaciones de juego ni las reglas confirmadas en la conversación. En particular, matchmaking indefinido, mensaje informativo a los 30 segundos, resultados/recompensas recuperables, sin persistencia de cada tick de combate, y no retirar Cloudflare siguen vigentes. Los prototipos no implementan esos comportamientos.
