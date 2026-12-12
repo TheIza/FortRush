@@ -75,30 +75,9 @@ fun MatchmakingScreen(
                     Spacer(Modifier.height(10.dp))
                     Text(nickname, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        when {
-                            online && friendNickname != null && queuePosition > 0 -> "Esperando a tu amigo…"
-                            online && queuePosition > 0 -> "Posición en cola: $queuePosition"
-                            online -> "Conectando al servidor por Internet…"
-                            localNetworkAvailable -> "Buscando jugadores en tu red local…"
-                            else -> "Conéctate a una red Wi-Fi o a un punto de acceso móvil…"
-                        },
-                        color = Color(0xFFE9E2C8), fontSize = 15.sp, textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        if (friendNickname != null) "Tu amigo debe elegirte en Amigos y pulsar ${if (online) "Online" else "Local"}."
-                        else if (online) "El otro jugador también debe activar Online y pulsar Jugar."
-                        else "El otro jugador también debe pulsar Jugar en esta misma red.",
-                        color = Color(0xFFE9E2C8), fontSize = 13.sp, textAlign = TextAlign.Center
-                    )
-                    if (!online && showLongSearchNotice) {
-                        Spacer(Modifier.height(10.dp))
-                        Text("La búsqueda sigue activa. Comprueba que ambos móviles estén conectados a la misma red y tengan la misma versión de FortRush.", color = Color(0xFFFFE7A7), fontSize = 12.sp, textAlign = TextAlign.Center)
-                    } else if (!online && incompatiblePeerSeen) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("Se detectó una versión incompatible. Actualizad FortRush en ambos dispositivos.", color = Color(0xFFFFE7A7), fontSize = 12.sp, textAlign = TextAlign.Center)
-                    }
+                    if (!online) Text("Buscando jugadores en tu misma red", color = Color(0xFFE9E2C8), fontSize = 14.sp, textAlign = TextAlign.Center)
+                    if (!online && incompatiblePeerSeen) Text("Actualizad FortRush en ambos dispositivos.", color = Color(0xFFFFE7A7), fontSize = 12.sp)
+                    else if (showLongSearchNotice) Text("Seguimos buscando…", color = Color(0xFFE9E2C8), fontSize = 12.sp)
                 }
                 MatchmakingStage.CONFIRMING -> {
                     Text(if (training) "Modo solitario" else "¡RIVAL ENCONTRADO!", color = Color(0xFFFFE7A7), fontWeight = FontWeight.Black, fontSize = 21.sp, textAlign = TextAlign.Center)
@@ -112,7 +91,6 @@ fun MatchmakingScreen(
                     Spacer(Modifier.height(12.dp))
                     Text("Tu rival: ${opponentNickname.orEmpty()}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(10.dp))
-                    if (map != null) SharedMapPreview(map, playerNumber, Modifier.fillMaxWidth().height(130.dp))
                     Spacer(Modifier.height(8.dp))
                     Text("Preparando el mismo mapa para ambos…", color = Color(0xFFE9E2C8), fontSize = 14.sp, textAlign = TextAlign.Center)
                 }
@@ -120,7 +98,6 @@ fun MatchmakingScreen(
                     Text(if (training) "¡Modo solitario listo!" else "¡AMBOS LISTOS!", color = Color(0xFFFFE7A7), fontWeight = FontWeight.Black, fontSize = 21.sp)
                     Spacer(Modifier.height(10.dp))
                     Text(countdown.toString(), color = Color.White, fontWeight = FontWeight.Black, fontSize = 58.sp)
-                    Text("Controles bloqueados", color = Color(0xFFE9E2C8), fontSize = 14.sp)
                 }
                 MatchmakingStage.PREPARED -> {
                     Text("CONEXIÓN PREPARADA", color = Color(0xFFFFE7A7), fontWeight = FontWeight.Black, fontSize = 20.sp, textAlign = TextAlign.Center)

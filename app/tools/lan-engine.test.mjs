@@ -59,7 +59,7 @@ test("Periodic full state, explicit resynchronization and timed finish", () => {
   assert.equal(tick(1000).guest.state.sequence, 10);
   assert.equal(tick(1000, true).local.state.remainingMs, 239000);
   assert.equal(tick(240000).local.state.phase, "SUDDEN_DEATH");
-  const finished = tick(243000);
+  const finished = tick(246000);
   assert.equal(finished.local.state.phase, "FINISHED");
   assert.equal(finished.guest.state.result.reason, "SUDDEN_DEATH_DRAW");
 });

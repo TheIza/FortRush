@@ -296,6 +296,13 @@ function friendIds(user) {
   return [];
 }
 
+function requestIds(user, field) {
+  try {
+    const ids = JSON.parse(readField(user, field) ?? "[]");
+    return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id)))].slice(0, MAX_FRIENDS) : [];
+  } catch { return []; }
+}
+
 function friendSummary(id, user) {
   const nick = validateNickname(readField(user, "apodo") ?? "");
   return { id, nickname: nick.ok ? nick.nickname : "Jugador" };
@@ -308,10 +315,13 @@ async function friendsApi(request, env, uid, token, userName) {
     if (!user) throw new ProfileApiError("PROFILE_REQUIRED", 409, "Abre primero tu perfil.");
     const friends = friendIds(user);
     if (request.method === "GET") {
-      const names = friends.map(id => docName(env.FIREBASE_PROJECT_ID, "Usuarios", id));
+      const incoming = requestIds(user, "solicitudesAmistad");
+      const outgoing = requestIds(user, "solicitudesEnviadas");
+      const allIds = [...new Set([...friends, ...incoming, ...outgoing])];
+      const names = allIds.map(id => docName(env.FIREBASE_PROJECT_ID, "Usuarios", id));
       const others = names.length ? await batchGet(env, token, transaction, names) : new Map();
-      const list = friends.flatMap((id, index) => {
-        const document = others.get(names[index]);
+      const summaries = ids => ids.flatMap(id => {
+        const document = others.get(docName(env.FIREBASE_PROJECT_ID, "Usuarios", id));
         return document ? [friendSummary(id, document)] : [];
       });
       let code = readField(user, "codigoAmigo");
@@ -324,12 +334,46 @@ async function friendsApi(request, env, uid, token, userName) {
       } else {
         await rollback(env, token, transaction);
       }
-      return { code, friends: list };
+      return { code, friends: summaries(friends), requests: summaries(incoming), sent: summaries(outgoing) };
     }
 
     const text = await request.text();
     let payload;
     try { payload = text.length <= 160 ? JSON.parse(text) : null; } catch { payload = null; }
+    const action = payload?.action ?? "request";
+    if (!["request", "accept", "decline"].includes(action)) throw new ProfileApiError("INVALID_FRIEND_ACTION", 400, "Solicitud no válida.");
+    if (action !== "request") {
+      const otherId = payload?.id;
+      if (typeof otherId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(otherId) || otherId === uid) {
+        throw new ProfileApiError("INVALID_FRIEND_ACTION", 400, "Solicitud no válida.");
+      }
+      const incoming = requestIds(user, "solicitudesAmistad");
+      const otherName = docName(env.FIREBASE_PROJECT_ID, "Usuarios", otherId);
+      const other = (await batchGet(env, token, transaction, [otherName])).get(otherName);
+      if (!other) throw new ProfileApiError("FRIEND_NOT_FOUND", 404, "No encontramos esa cuenta.");
+      const already = friends.includes(otherId) && friendIds(other).includes(uid);
+      if (!incoming.includes(otherId)) {
+        if (already && action === "accept") { await rollback(env, token, transaction); return { ok: true }; }
+        throw new ProfileApiError("FRIEND_REQUEST_NOT_FOUND", 409, "La solicitud ya no está disponible.");
+      }
+      const userFields = { solicitudesAmistad: JSON.stringify(incoming.filter(id => id !== otherId)) };
+      const otherFields = { solicitudesEnviadas: JSON.stringify(requestIds(other, "solicitudesEnviadas").filter(id => id !== uid)) };
+      if (action === "accept") {
+        const theirs = friendIds(other);
+        if ((!friends.includes(otherId) && friends.length >= MAX_FRIENDS) || (!theirs.includes(uid) && theirs.length >= MAX_FRIENDS)) {
+          throw new ProfileApiError("FRIEND_LIMIT", 409, "Una de las dos listas de amigos está llena.");
+        }
+        userFields.amigos = JSON.stringify([...new Set([...friends, otherId])]);
+        otherFields.amigos = JSON.stringify([...new Set([...theirs, uid])]);
+        userFields.solicitudesEnviadas = JSON.stringify(requestIds(user, "solicitudesEnviadas").filter(id => id !== otherId));
+        otherFields.solicitudesAmistad = JSON.stringify(requestIds(other, "solicitudesAmistad").filter(id => id !== uid));
+      }
+      await commit(env, token, transaction, [
+        updateWrite(userName, userFields, { updateTime: user.updateTime }),
+        updateWrite(otherName, otherFields, { updateTime: other.updateTime })
+      ]);
+      return { ok: true };
+    }
     const code = typeof payload?.code === "string" ? payload.code.trim().toUpperCase() : "";
     if (!FRIEND_CODE.test(code)) throw new ProfileApiError("INVALID_FRIEND_CODE", 400, "Escribe un código de 10 caracteres.");
     const codeName = docName(env.FIREBASE_PROJECT_ID, "CodigosAmigo", code);
@@ -342,16 +386,25 @@ async function friendsApi(request, env, uid, token, userName) {
     const otherName = docName(env.FIREBASE_PROJECT_ID, "Usuarios", otherId);
     const other = (await batchGet(env, token, transaction, [otherName])).get(otherName);
     if (!other) throw new ProfileApiError("FRIEND_NOT_FOUND", 404, "No encontramos a nadie con ese código.");
-    const otherFriends = friendIds(other);
-    const writes = [];
-    for (const [ids, newId, document, name] of [[friends, otherId, user, userName], [otherFriends, uid, other, otherName]]) {
-      if (ids.includes(newId)) continue;
-      if (ids.length >= MAX_FRIENDS) throw new ProfileApiError("FRIEND_LIMIT", 409, "Una de las dos listas de amigos está llena.");
-      writes.push(updateWrite(name, { amigos: JSON.stringify([...ids, newId]) }, { updateTime: document.updateTime }));
+    const theirs = friendIds(other);
+    if (friends.includes(otherId) && theirs.includes(uid)) {
+      await rollback(env, token, transaction);
+      return { friend: friendSummary(otherId, other), status: "FRIENDS" };
     }
-    if (writes.length) await commit(env, token, transaction, writes);
-    else await rollback(env, token, transaction);
-    return { friend: friendSummary(otherId, other) };
+    const sent = requestIds(user, "solicitudesEnviadas");
+    const incoming = requestIds(other, "solicitudesAmistad");
+    if (sent.includes(otherId) && incoming.includes(uid)) {
+      await rollback(env, token, transaction);
+      return { friend: friendSummary(otherId, other), status: "PENDING" };
+    }
+    if (friends.length >= MAX_FRIENDS || theirs.length >= MAX_FRIENDS || sent.length >= MAX_FRIENDS || incoming.length >= MAX_FRIENDS) {
+      throw new ProfileApiError("FRIEND_LIMIT", 409, "La lista de amigos o solicitudes está llena.");
+    }
+    await commit(env, token, transaction, [
+      updateWrite(userName, { solicitudesEnviadas: JSON.stringify([...new Set([...sent, otherId])]) }, { updateTime: user.updateTime }),
+      updateWrite(otherName, { solicitudesAmistad: JSON.stringify([...new Set([...incoming, uid])]) }, { updateTime: other.updateTime })
+    ]);
+    return { friend: friendSummary(otherId, other), status: "PENDING" };
   } catch (error) {
     await rollback(env, token, transaction);
     throw error;

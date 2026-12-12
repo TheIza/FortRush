@@ -108,7 +108,7 @@ test("a wall breaks once, grants each player the confirmed reward, then the troo
 
 test("four minutes enter sudden death and equal walls break together into a draw", () => {
   const match = createMatch();
-  advanceCombat(match, match.startedAtServerMs + match.balance.match.durationMs + 3_000);
+  advanceCombat(match, match.startedAtServerMs + match.balance.match.durationMs + match.balance.match.suddenDeathDurationMs);
   assert.equal(match.phase, "FINISHED");
   assert.equal(match.game.result.winnerPlayerNumber, null);
   assert.equal(match.game.result.reason, "SUDDEN_DEATH_DRAW");
@@ -220,4 +220,50 @@ test("ballista hits a ram for 51 and frost slows without stacking", () => {
   const afterImpact = ram.position;
   advanceCombat(match, match.startedAtServerMs + 200);
   assert.ok(Math.abs((afterImpact - ram.position) - match.map.path.totalLength * 100 / 32000 * 0.65) < 0.001);
+});
+
+test("nonaligned actions cannot strand sudden death or change its deadline", () => {
+  for (const offset of [1, 37, 99]) {
+    const match = createMatch("unaligned-" + offset);
+    advanceCombat(match, match.startedAtServerMs + offset);
+    advanceCombat(match, match.startedAtServerMs + match.balance.match.durationMs + 17);
+    assert.equal(match.game.suddenDeathStartedElapsedMs, match.balance.match.durationMs);
+    advanceCombat(match, match.startedAtServerMs + match.balance.match.durationMs + match.balance.match.suddenDeathDurationMs);
+    assert.equal(match.phase, "FINISHED");
+  }
+});
+
+test("recovers legacy sudden death saved beyond its final clock", () => {
+  const match = createMatch("legacy-sudden-death");
+  const end = match.balance.match.durationMs + match.balance.match.suddenDeathDurationMs;
+  match.phase = "SUDDEN_DEATH";
+  match.game.lastAdvancedElapsedMs = end;
+  match.game.suddenDeathStartedElapsedMs = match.balance.match.durationMs + 43;
+  advanceCombat(match, match.startedAtServerMs + end + 100000);
+  assert.equal(match.phase, "FINISHED");
+  assert.equal(match.game.result.reason, "SUDDEN_DEATH_DRAW");
+});
+
+test("snapshots expose authoritative cooldowns for both LAN orientations", () => {
+  const match = createMatch("cooldown-view");
+  const at = match.startedAtServerMs + 37;
+  assert.equal(deployTroops(match, 1, "espadachin", match.map.path.totalLength * .25, "cooldown-check", at).ok, true);
+  const state = createGameSnapshot(match, 1, at + 500);
+  assert.equal(state.troopCooldownRemainingMs[1].espadachin, match.balance.cards.troops.espadachin.cooldownMs - 500);
+  assert.deepEqual(state.troopCooldownRemainingMs[2], {});
+});
+
+test("unequal walls drain visibly over the full animation without changing the winner", () => {
+  const match = createMatch("visible-wall-ending");
+  match.players[0].wallHealth = 30;
+  match.players[1].wallHealth = 100;
+  const end = match.balance.match.durationMs;
+  const duration = match.balance.match.suddenDeathDurationMs;
+  advanceCombat(match, match.startedAtServerMs + end + duration / 2);
+  assert.equal(match.phase, "SUDDEN_DEATH");
+  assert.equal(match.players[0].wallHealth, 15);
+  assert.equal(match.players[1].wallHealth, 85);
+  advanceCombat(match, match.startedAtServerMs + end + duration);
+  assert.equal(match.game.result.winnerPlayerNumber, 2);
+  assert.equal(match.players[1].wallHealth, 70);
 });

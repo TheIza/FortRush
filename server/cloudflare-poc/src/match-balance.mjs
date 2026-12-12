@@ -9,10 +9,10 @@ const freezeRecursively = (value) => {
 // Bump this version whenever a match-affecting value changes. Matches keep a
 // copy so later deployments cannot silently alter an already-started game.
 export const MATCH_BALANCE = freezeRecursively({
-  version: "fort-rush-2026-12-01.2",
+  version: "fort-rush-2026-12-12.1",
   match: {
     durationMs: 240_000,
-    suddenDeathDurationMs: 3_000,
+    suddenDeathDurationMs: 6_000,
     maxLivingTroopsPerPlayer: 20
   },
   combat: {

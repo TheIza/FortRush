@@ -50,6 +50,7 @@ internal sealed interface LanMatchmakingEvent {
     data class Countdown(val seconds: Int) : LanMatchmakingEvent
     data class Battle(val map: MatchMap, val economy: MatchEconomySnapshot, val snapshot: MatchGameSnapshot, val paused: Boolean, val receivedAtMs: Long = android.os.SystemClock.elapsedRealtime()) : LanMatchmakingEvent
     data class Receipt(val actionId: String, val reason: String?) : LanMatchmakingEvent
+    data class OpponentConnection(val deadlineMs: Long?) : LanMatchmakingEvent
     data object Paused : LanMatchmakingEvent
     data class Reconnecting(val deadlineMs: Long) : LanMatchmakingEvent
     data object BattleCancelled : LanMatchmakingEvent

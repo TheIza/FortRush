@@ -445,6 +445,7 @@ function compareFinalWalls(match, elapsedMs) {
 function beginSuddenDeath(match, elapsedMs) {
   match.phase = "SUDDEN_DEATH";
   match.game.suddenDeathStartedElapsedMs = elapsedMs;
+  match.game.suddenDeathWallHealth = match.players.map(player => player.wallHealth);
   match.troops = [];
   match.towers = [];
   match.projectiles = [];
@@ -456,14 +457,12 @@ function simulateSuddenDeathStep(match, elapsedMs, deltaMs) {
   const second = playerByNumber(match, 2);
   const duration = match.balance.match.suddenDeathDurationMs ?? DEFAULT_SUDDEN_DEATH_MS;
   const suddenElapsed = elapsedMs - match.game.suddenDeathStartedElapsedMs;
-  if (suddenElapsed >= duration) {
-    first.wallHealth = 0;
-    second.wallHealth = 0;
-  } else {
-    const damage = match.balance.structures.wallHealth * deltaMs / duration;
-    first.wallHealth = Math.max(0, first.wallHealth - damage);
-    second.wallHealth = Math.max(0, second.wallHealth - damage);
-  }
+  const initial = match.game.suddenDeathWallHealth ??= [first.wallHealth, second.wallHealth];
+  // This is the end-of-match presentation: same comparison, enough time to see it.
+  // Drain both walls equally until the weaker one reaches zero after the animation.
+  const loss = Math.min(...initial) * Math.min(1, Math.max(0, suddenElapsed / duration));
+  first.wallHealth = Math.max(0, initial[0] - loss);
+  second.wallHealth = Math.max(0, initial[1] - loss);
   if (first.wallHealth <= 0 || second.wallHealth <= 0) compareFinalWalls(match, elapsedMs);
 }
 
@@ -474,8 +473,14 @@ export function advanceCombat(match, nowMs) {
   const suddenDeathDuration = balance.match.suddenDeathDurationMs ?? DEFAULT_SUDDEN_DEATH_MS;
   const target = Math.min(Math.max(0, nowMs - match.startedAtServerMs), duration + suddenDeathDuration);
   const step = Math.max(20, Math.floor(balance.combat?.simulationStepMs ?? DEFAULT_STEP_MS));
+  // Old snapshots may have started sudden death a fraction of a tick too late.
+  if (match.phase === "SUDDEN_DEATH") match.game.suddenDeathStartedElapsedMs = duration;
+  if (match.phase === "SUDDEN_DEATH" && match.game.lastAdvancedElapsedMs >= duration + suddenDeathDuration) {
+    simulateSuddenDeathStep(match, duration + suddenDeathDuration, 0);
+  }
   while (match.game.lastAdvancedElapsedMs < target && match.phase !== "FINISHED") {
-    const nextElapsed = Math.min(target, match.game.lastAdvancedElapsedMs + step);
+    const nextElapsed = Math.min(target, match.game.lastAdvancedElapsedMs + step,
+      match.phase === "IN_MATCH" ? duration : duration + suddenDeathDuration);
     const delta = nextElapsed - match.game.lastAdvancedElapsedMs;
     if (match.phase === "IN_MATCH") {
       simulateNormalStep(match, nextElapsed, delta);
@@ -548,6 +553,9 @@ export function createGameSnapshot(match, playerNumber, nowMs) {
     towers: worldTowers,
     projectiles: worldProjectiles,
     result: match.game.result,
+    troopCooldownRemainingMs: Object.fromEntries(match.players.map(player => [player.playerNumber,
+      Object.fromEntries(Object.entries(player.troopCooldowns ?? {}).map(([card, deployed]) =>
+        [card, Math.max(0, deployed + (match.balance.cards.troops[card]?.cooldownMs ?? 0) - nowMs)]))])),
     viewerPlayerNumber: playerNumber
   };
 }

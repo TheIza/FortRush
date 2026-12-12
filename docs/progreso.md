@@ -410,3 +410,14 @@ La usuaria solicitó guardar y subir a main todos los cambios actuales del juego
 Comprobaciones previas superadas: compilación debug, 28 pruebas JVM de Android, 75 pruebas del Worker y 6 del motor LAN. Las aperturas offline con la cuenta real y su sincronización ya estaban verificadas en la entrada del 11/12.
 
 La validación de entrega sigue incluyendo partidas completas en dos móviles físicos, pruebas de Amigos desde dos cuentas reales, cancelación y reconexión en Local y Online. Estos casos permanecen identificados en el progreso y en los registros de pruebas.
+
+
+## 12/12/2026 — Correcciones tras la beta en dos dispositivos
+
+La usuaria confirmó combate Local, muros, torres, finales y modo solitario, y comunicó bloqueo del cliente al desplegar, exceso de texto, peticiones de interfaz y cola online detenida. El registro real mostró una partida SUDDEN_DEATH que bloqueaba las dos entradas de cola. Se corrigieron el cruce no alineado del final de partida y la recuperación del lobby. Tras publicarlo, la usuaria confirmó que Online vuelve a emparejar. También pidió retirar la vista previa previa a la cuenta atrás y mejorar la fluidez.
+
+El cliente LAN reintenta acciones pendientes con su mismo ID, y el host usa un timeout de selección que no cancela recepciones de acciones. Hay recarga radial gris basada en el estado del motor, interpolación adaptable al intervalo online, aviso de desconexión del rival al anfitrión sin congelarlo, muros en resultados y presentación de muerte súbita más lenta. Se restauró la bienvenida antigua, se mantiene la pantalla encendida en primer plano y se simplificaron búsqueda y etiquetas. Amigos incorpora solicitudes con aceptación/denegación y Jugar juntos con opciones explicadas de misma Wi-Fi o Internet; se conservan las amistades existentes.
+
+Comprobaciones: compilación debug, 80 pruebas del servidor, 32 JVM, 6 del puente Node LAN y 11 casos instrumentados distintos en ejecuciones dirigidas. La prueba Android real por WebSocket verifica despliegues del jugador 2, confirmaciones, doble envío sin doble cobro y rendición. La mejora de interpolación está probada con estados separados un segundo, pero falta medir y comparar su fluidez en ambos teléfonos. Las nuevas solicitudes de amistad todavía requieren repetir aceptación/denegación con dos cuentas reales desde la APK nueva.
+
+Worker final publicado: a8c7c9bc-288e-4187-bdce-bf2283e16a48. La salud pública anuncia online-recovery-2026-12-12.1. Copia de restauración previa y evidencias privadas fuera de Git. Se conserva la modificación local de selección del emulador. Lista completa, archivos y pruebas pendientes en DOCUMENTACION/REVISION_BETA_2026-12-12.md.

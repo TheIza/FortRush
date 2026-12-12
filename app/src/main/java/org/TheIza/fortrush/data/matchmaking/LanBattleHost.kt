@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -172,6 +173,7 @@ internal class LanBattleHost(
 
     private suspend fun serveLink(link: Link) = kotlinx.coroutines.coroutineScope {
         active.getAndSet(link)?.stop()
+        emit(LanMatchmakingEvent.OpponentConnection(null))
         latest?.let { link.snapshots.trySend(it) }
         val reader = launch {
             try {
@@ -238,7 +240,9 @@ internal class LanBattleHost(
                 }
             }
         } finally {
-            active.compareAndSet(link, null)
+            if (active.compareAndSet(link, null) && !terminal) {
+                emit(LanMatchmakingEvent.OpponentConnection(SystemClock.elapsedRealtime() + LAN_RESUME_MS))
+            }
             link.stop()
             reader.cancel()
         }
@@ -340,17 +344,17 @@ internal class LanBattleHost(
                                     .put("playerNumber", 2).put("action", decision))
                             }
                         }
-                        val input = withTimeoutOrNull((nextTick - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1)) {
-                            select<RemoteAction?> {
+                        val input = select<RemoteAction?> {
+                                onTimeout((nextTick - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(1)) { null }
                                 actions.onReceiveCatching { it.getOrNull()?.let { action -> RemoteAction(first, action) } }
                                 remote.onReceive { it }
-                            }
                         } ?: continue
                         val local = !input.action.has("matchId")
                         if ((local && !foreground.get()) || (!local && active.get() !== input.link)) continue
                         val result = execute(JSONObject().put("op", "action").put("time", SystemClock.elapsedRealtime() - started)
                             .put("playerNumber", if (local) 1 else 2).put("action", input.action))
                         result.put("actionId", input.action.optString("actionId"))
+                        Log.d("FortRushLAN", "action kind=${input.action.optString("kind")} local=$local ok=${result.optBoolean("ok")} reason=${result.optString("reason")}")
                         if (local) view.receipt(result)
                         else input.link?.replies?.trySend(lanFrame("battle.receipt", matchId, result))
                     }

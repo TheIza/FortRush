@@ -3,7 +3,7 @@ import test from "node:test";
 import { WebSocketProbe } from "./src/index.mjs";
 import { createSharedMap } from "./src/shared-map.mjs";
 import { MATCH_BALANCE } from "./src/match-balance.mjs";
-import { gateStation } from "./src/match-engine.mjs";
+import { initializeCombatState, gateStation } from "./src/match-engine.mjs";
 
 function makeSocket(uid = null) {
   let attachment = { uid, queueSequence: null, matchId: null, playerNumber: null };
@@ -339,4 +339,23 @@ test("both loaded players receive the same game start after the shared countdown
   assert.deepEqual(firstSharedStart, secondSharedStart);
   assert.deepEqual(firstStart.map, map);
   assert.ok(alarms.length >= 3);
+});
+
+test("queued players recover a lobby stranded by legacy sudden death", async () => {
+  const a = makeSocket("new-one"), b = makeSocket("new-two");
+  const { context, storage } = makeContext([a.socket, b.socket]);
+  const probe = new WebSocketProbe(context, {});
+  const old = { matchId: "stuck", balance: structuredClone(MATCH_BALANCE), map: createSharedMap("stuck-map"),
+    players: [{uid: "old-one", playerNumber: 1}, {uid: "old-two", playerNumber: 2}] };
+  initializeCombatState(old, Date.now() - 300000);
+  old.phase = "SUDDEN_DEATH";
+  old.game.lastAdvancedElapsedMs = old.balance.match.durationMs + old.balance.match.suddenDeathDurationMs;
+  old.game.suddenDeathStartedElapsedMs = old.balance.match.durationMs + 37;
+  storage.set("match", old);
+  await probe.joinQueue(a.socket, a.attachment, {requestId: "join-a"});
+  await probe.joinQueue(b.socket, b.attachment, {requestId: "join-b"});
+  assert.equal(storage.get("match").phase, "LOADING");
+  assert.notEqual(storage.get("match").matchId, "stuck");
+  assert.ok(a.messages.some(msg => msg.type === "match.found"));
+  assert.ok(b.messages.some(msg => msg.type === "match.found"));
 });

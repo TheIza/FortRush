@@ -89,6 +89,8 @@ class ArenaDestroyTowerTest {
             }
         }
         compose.onNodeWithText("Victoria").assertExists()
+        compose.onNodeWithText("Tu muro: 50").assertExists()
+        compose.onNodeWithText("Muro enemigo: 0").assertExists()
         val own = compose.onNodeWithText("Tu castillo: 193").fetchSemanticsNode().boundsInRoot
         val rival = compose.onNodeWithText("Castillo enemigo: 27").fetchSemanticsNode().boundsInRoot
         assertTrue(rival.top >= own.bottom)

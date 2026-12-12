@@ -36,6 +36,10 @@ class NicknameRepository(
     suspend fun addFriend(code: String): Friend =
         Friend.fromJson(request("POST", "/api/profile/friends", JSONObject().put("code", code)).getJSONObject("friend"))
 
+    suspend fun respondFriend(id: String, accept: Boolean) {
+        request("POST", "/api/profile/friends", JSONObject().put("action", if (accept) "accept" else "decline").put("id", id))
+    }
+
     suspend fun loadOfflineChests(): org.json.JSONArray =
         request("GET", "/api/profile/offline-chests").getJSONArray("tickets")
 

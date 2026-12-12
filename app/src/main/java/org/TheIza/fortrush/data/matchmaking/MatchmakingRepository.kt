@@ -85,7 +85,8 @@ data class MatchBalanceConfig(
     val troopCosts: Map<String, Int> = emptyMap(),
     val towerRangeFractions: Map<String, Float> = emptyMap(),
     val wallHealth: Float = 500f,
-    val castleHealth: Float = 400f
+    val castleHealth: Float = 400f,
+    val troopCooldownMs: Map<String, Long> = emptyMap()
 ) {
     fun towerCost(card: MatchTowerCard): Int = towerCosts[card.wireId] ?: card.cost
     fun troopCost(card: MatchTroopCard): Int = troopCosts[card.wireId] ?: card.cost
@@ -171,7 +172,8 @@ internal fun JSONObject.matchBalanceConfig(): MatchBalanceConfig? {
     if (!wallHealth.isFinite() || wallHealth <= 0f || !castleHealth.isFinite() || castleHealth <= 0f) return null
     return MatchBalanceConfig(
         version, matchDurationMs, startingCoins, maximumCoins, bands, towerCosts, troopCosts, towerRanges,
-        wallHealth = wallHealth, castleHealth = castleHealth
+        wallHealth = wallHealth, castleHealth = castleHealth,
+        troopCooldownMs = MatchTroopCard.entries.associate { it.wireId to (troops.optJSONObject(it.wireId)?.optLong("cooldownMs", 0L) ?: 0L) }
     )
 }
 
@@ -240,7 +242,8 @@ data class MatchGameSnapshot(
     val towers: List<MatchGameTower>,
     val projectiles: List<MatchGameProjectile>,
     val result: MatchGameResult?,
-    val viewerPlayerNumber: Int
+    val viewerPlayerNumber: Int,
+    val troopCooldownRemainingMs: Map<String, Map<String, Long>> = emptyMap()
 )
 data class MatchDecoration(val kind: String, val point: MatchPoint, val scale: Float)
 data class MatchCoverageRange(val start: Float, val end: Float)
@@ -335,6 +338,12 @@ internal fun JSONObject.gameSnapshot(): MatchGameSnapshot? {
         towers = parsedTowers,
         projectiles = parsedProjectiles,
         result = result,
+        troopCooldownRemainingMs = optJSONObject("troopCooldownRemainingMs")?.let { owners ->
+            owners.keys().asSequence().associateWith { owner ->
+                val cards = owners.getJSONObject(owner)
+                cards.keys().asSequence().associateWith { cards.optLong(it, 0L) }
+            }
+        }.orEmpty(),
         viewerPlayerNumber = optInt("viewerPlayerNumber", 0)
     )
 }

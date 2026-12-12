@@ -58,6 +58,9 @@ internal fun FriendsScreen(
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    var playFriend by remember { mutableStateOf<Friend?>(null) }
+    var responseError by remember { mutableStateOf<String?>(null) }
+    var responding by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
@@ -84,6 +87,24 @@ internal fun FriendsScreen(
         }
     }
 
+    LaunchedEffect(userId) {
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            try { saveDirectory(repository.loadFriends()); loadError = false }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep the last confirmed directory. */ }
+        }
+    }
+    fun respond(friend: Friend, accept: Boolean) {
+        responding = true
+        responseError = null
+        scope.launch {
+            try { repository.respondFriend(friend.id, accept); refresh++ }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { responseError = error.message ?: "No se pudo responder." }
+            finally { responding = false }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         FortRushScreenBackground(R.drawable.fr_fondo_inicio)
         LazyColumn(
@@ -133,6 +154,20 @@ internal fun FriendsScreen(
                     TextButton(onClick = { refresh++ }) { Text("Actualizar", color = Gold) }
                 }
             }
+            responseError?.let { item { Text(it, color = Color(0xFFFFA99B)) } }
+            if (directory?.requests.orEmpty().isNotEmpty()) item { Text("Solicitudes de amistad", color = Gold, fontWeight = FontWeight.Bold) }
+            items(directory?.requests.orEmpty(), key = { "request-" + it.id }) { friend ->
+                Column(Modifier.fillMaxWidth().background(Panel, panelShape).padding(14.dp)) {
+                    Text(friend.nickname, color = Cream, fontWeight = FontWeight.Bold)
+                    Row {
+                        TextButton(enabled = !responding, onClick = { respond(friend, true) }) { Text("Aceptar", color = Gold) }
+                        TextButton(enabled = !responding, onClick = { respond(friend, false) }) { Text("Denegar", color = Cream) }
+                    }
+                }
+            }
+            items(directory?.sent.orEmpty(), key = { "sent-" + it.id }) { friend ->
+                Text("Solicitud enviada a " + friend.nickname, color = Pale)
+            }
             val friends = directory?.friends.orEmpty()
             if (friends.isEmpty() && !loading && !loadError) item {
                 Text("Pide a un amigo su código para añadirlo.", color = Cream)
@@ -143,10 +178,21 @@ internal fun FriendsScreen(
                         .border(1.dp, Gold.copy(alpha = 0.62f), panelShape).padding(14.dp)
                 ) {
                     Text(friend.nickname, color = Cream, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = { onPlay(friend, true) }) { Text("Online", color = Gold) }
-                        TextButton(onClick = { onPlay(friend, false) }) { Text("Local", color = Gold) }
-                    }
+                    TextButton(onClick = { playFriend = friend }) { Text("Jugar juntos", color = Gold) }
+                }
+            }
+        }
+        playFriend?.let { friend ->
+            Dialog(onDismissRequest = { playFriend = null }) {
+                Column(Modifier.fillMaxWidth().background(Panel, panelShape).border(1.dp, Gold, panelShape).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("¿Cómo queréis jugar?", color = Cream, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text("Elegid la misma opción en los dos móviles.", color = Pale)
+                    Button(modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Panel), onClick = { playFriend = null; onPlay(friend, false) }) { Text("Misma Wi-Fi · Local") }
+                    Text("Conectaos al mismo router o punto de acceso. No hace falta Internet.", color = Cream, fontSize = 13.sp)
+                    Button(modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Panel), onClick = { playFriend = null; onPlay(friend, true) }) { Text("Por Internet · Online") }
+                    Text("Podéis estar en redes diferentes. Los dos necesitáis Internet.", color = Cream, fontSize = 13.sp)
+                    TextButton(onClick = { playFriend = null }) { Text("Cancelar", color = Gold) }
                 }
             }
         }
@@ -181,10 +227,7 @@ internal fun FriendsScreen(
                                 addError = null
                                 scope.launch {
                                     try {
-                                        val friend = repository.addFriend(code)
-                                        directory?.let { current ->
-                                            saveDirectory(current.copy(friends = (current.friends + friend).distinctBy { it.id }))
-                                        }
+                                        repository.addFriend(code)
                                         showAdd = false
                                         refresh++
                                     } catch (cancelled: CancellationException) {

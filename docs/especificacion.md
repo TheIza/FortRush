@@ -307,3 +307,12 @@ Las monedas del perfil permiten abrir cofres. El ciclo diario entrega 100, 150, 
 El cofre cuesta 150 monedas del perfil y entrega cinco copias al azar del catálogo. Las repeticiones se acumulan. Las mejoras cuestan 5 copias del nivel 1 al 2, 10 del 2 al 3, 15 del 3 al 4 y 20 del 4 al 5. El nivel 5 es el máximo. Por nivel adicional se añade el 10 % redondeado hacia abajo de cada estadística que mejora, con un mínimo de un punto. Suben el ataque y la vida de las tropas, el daño de asedio específico y el daño de las torres. Se conservan costes de combate, velocidades, alcances y efectos.
 
 Los niveles se fijan al inicio de cada partida. Online los carga desde Firestore con la identidad autenticada. LAN usa el nivel disponible de cada mazo y el anfitrión acota los valores. Entrenamiento aplica el nivel del jugador y mantiene las cartas del bot en nivel 1. Reclamar regalos y mejorar cartas requieren Internet. Los cofres pueden abrirse sin conexión tras guardar el perfil y las aperturas preparadas en una conexión previa. El coste y las cinco copias quedan persistidos y se confirman al recuperar Internet. Si el saldo confirmado cambió desde otro dispositivo y resulta insuficiente, se revierte la compra rechazada.
+
+
+## Revisión beta · 12/12/2026
+
+Las decisiones visuales de esta revisión prevalecen sobre los textos anteriores: pantalla inicial de acceso restaurada, ventana despierta solo en primer plano, búsqueda simplificada, sin etiqueta de modo junto al enemigo y sin texto técnico de controles en la cuenta atrás. Recarga de tropas mediante filtro radial gris basado en el motor. Resultados con vida de ambos muros y castillos.
+
+La presentación de muerte súbita con ambos muros vivos dura seis segundos, con cartel y filtro rojo, conservando el ganador de la comparación. El anfitrión LAN recibe aviso informativo si se desconecta su rival y conserva su simulación y controles activos. No cambian los plazos del cliente ni se añade migración de host.
+
+Añadir por código envía una solicitud que el destinatario acepta o deniega. Jugar juntos ofrece Misma Wi-Fi (Local) o Por Internet (Online), explicando ambas opciones. No se elige automáticamente ni se usa Internet como fallback de una partida Local. Ver DOCUMENTACION/REVISION_BETA_2026-12-12.md para comprobaciones reales y pendientes.

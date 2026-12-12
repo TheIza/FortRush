@@ -29,6 +29,7 @@ internal class LanBattleGuest(
 ) {
     private val view = LanBattleView(emit)
     private lateinit var token: String
+    private val pending = linkedMapOf<String, JSONObject>()
     @Volatile private var activeSocket: WebSocketSession? = null
 
     suspend fun background() {
@@ -61,6 +62,7 @@ internal class LanBattleGuest(
         var parseNanos = 0L
         var largestGap = 0L
         var lastAt = 0L
+        var lastRetryAt = SystemClock.elapsedRealtime()
         try {
             while (!view.finished) {
                 check(foreground.get()) { "FortRush en segundo plano" }
@@ -81,14 +83,20 @@ internal class LanBattleGuest(
                     }
                 }
                 if (!fromHost) {
-                    if (message != null && canPlay.get()) socket.sendLan(lanFrame("battle.action", matchId, message))
+                    if (message != null && canPlay.get()) {
+                        pending[message.getString("actionId")] = message
+                        socket.sendLan(lanFrame("battle.action", matchId, message))
+                    }
                     continue
                 }
                 if (message == null) error("El anfitrión cerró la conexión")
                 if (message.optString("matchId") != matchId) continue
                 when (message.optString("type")) {
                     "match.countdown" -> emit(LanMatchmakingEvent.Countdown(message.getInt("seconds")))
-                    "battle.receipt" -> view.receipt(message)
+                    "battle.receipt" -> {
+                        pending.remove(message.optString("actionId"))
+                        view.receipt(message)
+                    }
                     "battle.state" -> {
                         if (awaitingFull && !message.has("state")) continue
                         val start = SystemClock.elapsedRealtimeNanos()
@@ -102,6 +110,12 @@ internal class LanBattleGuest(
                             saveResult(message)
                             awaitingFull = false
                             canPlay.set(!view.finished)
+                            val retryNow = SystemClock.elapsedRealtime()
+                            if (retryNow - lastRetryAt >= 1_000L) {
+                                // Same ID: the host replays the receipt, never repeats its effects.
+                                for (action in pending.values.toList()) socket.sendLan(lanFrame("battle.action", matchId, action))
+                                lastRetryAt = retryNow
+                            }
                             onResumed()
                         } else {
                             awaitingFull = true
@@ -113,6 +127,7 @@ internal class LanBattleGuest(
                 }
             }
         } finally {
+            pending.clear()
             activeSocket = null
             canPlay.set(false)
         }

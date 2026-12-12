@@ -204,7 +204,8 @@ Online lee los niveles de Firestore al emparejar. `queue.join` conserva el mazo 
 
 ## Amigos y duelos directos
 
-- `GET /api/profile/friends` devuelve `{ code, friends: [{ id, nickname }] }`. El código compartible tiene diez caracteres hexadecimales. Se asigna al primer acceso al directorio con una transacción de Firestore que reserva el código. `POST /api/profile/friends` acepta `{ code }` y devuelve `{ friend: { id, nickname } }`. La amistad se escribe en ambas cuentas mediante una sola transacción. Repetir el alta no duplica el registro. Las peticiones necesitan un token de Firebase.
+- `GET /api/profile/friends` devuelve `{ code, friends, requests, sent }`; las tres listas contienen `{ id, nickname }`. El código compartible tiene diez caracteres hexadecimales. `POST` con `{ code }` envía una solicitud y devuelve `{ friend, status: "PENDING" }` (o `FRIENDS` si ya eran amigos). No crea amistad por sí solo.
+- El destinatario responde con `POST { action: "accept" | "decline", id }`. La identidad procede del token Firebase. Solo puede responder a una solicitud de su propia cuenta; aceptar crea ambos vínculos y limpia solicitudes en una transacción. Denegar limpia la solicitud y el envío pendiente. Repetir un envío o una aceptación no duplica datos. Las amistades existentes se conservan. Se mantienen los límites de listas y no se cambian reglas de Firestore.
 - En Online, `auth.ok` anuncia `supportsFriends: true`. El duelo usa `queue.join` con `targetUid`. El Worker comprueba la amistad desde la identidad autenticada y empareja únicamente dos objetivos recíprocos. Las entradas sin objetivo se emparejan entre ellas. Se conserva el objetivo si se reencola a un jugador.
 - En Local, cada dispositivo puede usar su directorio guardado. Android anuncia una etiqueta simétrica de pareja como atributo NSD `pair`, la envía como `friendPair` en la reserva y contrasta el identificador de cuenta del otro lado. El duelo LAN usa el mismo handshake de reserva y confirmación; conserva el protocolo 5 y los campos de amistad son opcionales para la búsqueda general. El dispositivo host mantiene la autoridad de la partida. El emparejamiento LAN funciona con la lista ya sincronizada y una red compartida.
 
@@ -216,3 +217,12 @@ GET /api/profile/offline-chests, autenticado, devuelve tickets con requestId y l
 Al abrir, el cliente comprueba el saldo guardado, pone la compra en la cola y presenta las cinco cartas. Al recuperar Internet envía POST /api/profile/progression con action chest y el requestId preparado. El servidor utiliza sus propias cartas guardadas, valida el saldo y confirma el cobro y el recibo en una transacción. Repetir el identificador devuelve el recibo existente. La confirmación elimina la compra pendiente y vuelve a aplicar el resto sobre el perfil confirmado.
 
 El servidor conserva la autoridad sobre saldos y copias. Una compra que entra en conflicto con saldo gastado desde otro equipo se revierte localmente tras obtener el perfil confirmado. La primera preparación y la reposición de aperturas requieren Internet. Las reglas de Firestore se conservan.
+
+
+## Estado de cartas y presentación · 12/12/2026
+
+Los snapshots incluyen `troopCooldownRemainingMs: { "1": { carta: milisegundos }, "2": { carta: milisegundos } }`. Los valores proceden del motor y el cliente reduce solo su representación visual desde la recepción. La duración total sale de `balance.cards.troops[carta].cooldownMs`. El cliente nunca decide si el despliegue es aceptado por el host.
+
+En LAN, `battle.receipt` confirma el `actionId`. Si falta la confirmación mientras hay conexión, el cliente reenvía el mismo ID una vez por segundo; el host conserva la respuesta y no repite los efectos. Al desconectarse se descartan envíos pendientes; la reconexión usa un snapshot completo, sin reproducir acciones antiguas.
+
+La muerte súbita con dos muros vivos presenta su comparación durante seis segundos. Ambos pierden la misma cantidad hasta que se agota el de menor vida; el ganador y los desempates siguen siendo los de la comparación previa. El motor termina exactamente en el límite incluso si recibió acciones en tiempos no múltiplos de su tick.

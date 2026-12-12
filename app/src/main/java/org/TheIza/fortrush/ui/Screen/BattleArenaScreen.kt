@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -191,6 +193,7 @@ fun BattleArenaScreen(
     onReturnHome: () -> Unit = {},
     lanPaused: Boolean = false,
     reconnectDeadline: Long? = null,
+    opponentReconnectDeadline: Long? = null,
     onlineReconnect: Boolean = false,
     snapshotReceivedAt: Long? = null,
     rewardsEnabled: Boolean = true,
@@ -267,7 +270,7 @@ fun BattleArenaScreen(
     val localVitals = if (playerNumber == 1) gameState?.player1 else gameState?.player2
     val opponentVitals = if (playerNumber == 1) gameState?.player2 else gameState?.player1
     val clockAge = if (lanPaused || gameState?.phase != "IN_MATCH") 0L
-        else (clockNow - latestSnapshotAtMs).coerceIn(0L, 250L)
+        else (clockNow - latestSnapshotAtMs).coerceIn(0L, 1_500L)
     val remainingForClock = ((gameState?.remainingMs ?: 240_000L) - clockAge).coerceAtLeast(0L)
     val displayedResult = matchResult ?: gameState?.result
     LaunchedEffect(blueprintReturn) {
@@ -400,7 +403,7 @@ fun BattleArenaScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             ArenaOpponentStatus(
                 nickname = opponentNickname,
-                modeLabel = modeLabel,
+                modeLabel = null,
                 playerNumber = opponentPlayerNumber,
                 castleHealth = opponentVitals?.castleHealth,
                 wallHealth = opponentVitals?.wallHealth,
@@ -461,7 +464,9 @@ fun BattleArenaScreen(
                     if (card == null) {
                         localFeedback = null
                     } else if (pendingTroopCards.contains(card.wireId)) {
-                        localFeedback = "El servidor está confirmando ese despliegue."
+                        localFeedback = null
+                    } else if ((gameState?.troopCooldownRemainingMs?.get(playerNumber.toString())?.get(card.wireId) ?: 0L) > (clockNow - latestSnapshotAtMs)) {
+                        localFeedback = null
                     } else if (isMatchActive && onDeployTroop(card, position)) {
                         if (isDebugBotMode) {
                             val positions = debugTroopPreviewPositions(card, position, map.pathTotalLength, playerNumber)
@@ -512,6 +517,11 @@ fun BattleArenaScreen(
                 deck = deck,
                 towerCosts = MatchTowerCard.entries.associate { it.wireId to towerCost(it) },
                 troopCosts = MatchTroopCard.entries.associate { it.wireId to troopCost(it) },
+                cooldownFractions = gameState?.troopCooldownRemainingMs?.get(playerNumber.toString()).orEmpty().mapValues { (id, remaining) ->
+                    ((remaining - if (lanPaused) 0L else (clockNow - latestSnapshotAtMs).coerceAtLeast(0L)).toFloat() /
+                        (economy?.balance?.troopCooldownMs?.get(id) ?: 1L).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                },
+                unavailableCards = pendingTroopCards,
                 selectedTowerCard = selectedTowerCard,
                 selectedTroopCard = selectedTroopCard,
                 draggedTowerCard = draggedTowerCard,
@@ -591,6 +601,12 @@ fun BattleArenaScreen(
                 }
             }
         }
+        if (gameState?.phase == "SUDDEN_DEATH" && displayedResult == null) {
+            Box(Modifier.fillMaxSize().background(Color(0x447F0909)).zIndex(4f), contentAlignment = Alignment.Center) {
+                Text("MUERTE SÚBITA", color = Color(0xFFFFE1BB), fontSize = 32.sp, fontWeight = FontWeight.Black,
+                    modifier = Modifier.background(Color(0xB0801414), RoundedCornerShape(14.dp)).padding(18.dp))
+            }
+        }
         if (showSurrenderConfirmation) {
             ArenaConfirmPanel(
                 title = "¿Rendirse?",
@@ -599,6 +615,13 @@ fun BattleArenaScreen(
                 onCancel = { showSurrenderConfirmation = false },
                 onConfirm = { showSurrenderConfirmation = false; onSurrender() }
             )
+        }
+        if (opponentReconnectDeadline != null && displayedResult == null) {
+            Text("Se ha perdido la conexión con el enemigo, reconectando…\n" +
+                "${((opponentReconnectDeadline - clockNow).coerceAtLeast(0L) + 999L) / 1_000L} s",
+                color = Color.White, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 80.dp)
+                    .zIndex(5f).background(Color(0xE0202936), RoundedCornerShape(12.dp)).padding(14.dp))
         }
         if (lanPaused && displayedResult == null) {
             Box(
@@ -611,7 +634,7 @@ fun BattleArenaScreen(
                         onlineReconnect && seconds == 0L -> "Comprobando el resultado con el servidor…"
                         onlineReconnect -> "Se perdió la conexión con el servidor\nReconectando… ${seconds ?: 30} s"
                         seconds == null -> "Sincronizando la partida…"
-                        else -> "Se perdió la conexión con el anfitrión\nReconectando… $seconds s"
+                        else -> "Se ha perdido la conexión con el enemigo, reconectando…\n$seconds s"
                     },
                     color = Color.White, fontWeight = FontWeight.Bold,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -829,6 +852,8 @@ private fun ArenaResultPanel(
                     color = Color.White, fontSize = 14.sp)
                 Text("Castillo enemigo: ${healthForPlayer(result, 3 - playerNumber).toInt()}",
                     color = Color.White, fontSize = 14.sp)
+                Text("Tu muro: ${(if (playerNumber == 1) result.player1WallHealth else result.player2WallHealth).toInt()}", color = Color.White, fontSize = 14.sp)
+                Text("Muro enemigo: ${(if (playerNumber == 1) result.player2WallHealth else result.player1WallHealth).toInt()}", color = Color.White, fontSize = 14.sp)
             }
             if (cancelled) {
                 Text("Ambos jugadores perdieron la conexión.", color = Color.White, fontSize = 14.sp)
@@ -888,6 +913,8 @@ private fun ArenaCardHand(
     deck: List<String>,
     towerCosts: Map<String, Int>,
     troopCosts: Map<String, Int>,
+    cooldownFractions: Map<String, Float>,
+    unavailableCards: Set<String>,
     selectedTowerCard: MatchTowerCard?,
     selectedTroopCard: MatchTroopCard?,
     draggedTowerCard: MatchTowerCard?,
@@ -966,6 +993,8 @@ private fun ArenaCardHand(
             cards.forEach { card ->
                 ArenaHandCard(
                     model = card,
+                    cooldownFraction = cooldownFractions[card.troopCard?.wireId] ?: 0f,
+                    unavailable = card.troopCard?.wireId in unavailableCards || coins < (card.troopCard?.let { troopCosts[it.wireId] } ?: card.towerCard?.let { towerCosts[it.wireId] } ?: 0),
                     modifier = Modifier.weight(1f).aspectRatio(0.72f),
                     price = card.towerCard?.let { towerCosts[it.wireId] }
                         ?: card.troopCard?.let { troopCosts[it.wireId] },
@@ -992,6 +1021,8 @@ private fun ArenaHandCard(
     model: ArenaHandCardModel,
     modifier: Modifier,
     price: Int?,
+    cooldownFraction: Float,
+    unavailable: Boolean,
     selected: Boolean,
     isDragging: Boolean,
     onTap: () -> Unit,
@@ -1006,6 +1037,7 @@ private fun ArenaHandCard(
     val currentDragMove by rememberUpdatedState(onDragMove)
     val currentDragEnd by rememberUpdatedState(onDragEnd)
     val currentDragCancel by rememberUpdatedState(onDragCancel)
+    val cooldownShade by animateFloatAsState(cooldownFraction, tween(100), label = "Recarga de carta")
     val towerCard = model.towerCard
     var cardModifier = modifier.semantics {
             val cardName = towerCard?.displayName ?: model.troopCard?.displayName ?: model.description
@@ -1057,6 +1089,21 @@ private fun ArenaHandCard(
                 .then(if (isDragging) Modifier.clip(RoundedCornerShape(10.dp)) else Modifier),
             contentScale = ContentScale.Fit
         )
+        if (unavailable || cooldownShade > 0f) {
+            Canvas(Modifier.fillMaxSize().padding(5.dp).clip(RoundedCornerShape(10.dp)).testTag("cardAvailability-${model.troopCard?.wireId ?: model.towerCard?.wireId}")) {
+                if (unavailable) drawRoundRect(Color(0xA0606060), cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()))
+                else {
+                    val radius = size.maxDimension
+                    val sector = Path().apply {
+                        moveTo(size.width / 2f, size.height / 2f)
+                        arcTo(androidx.compose.ui.geometry.Rect(size.width / 2f - radius, size.height / 2f - radius,
+                            size.width / 2f + radius, size.height / 2f + radius), -90f, 360f * cooldownShade, false)
+                        close()
+                    }
+                    drawPath(sector, Color(0xB0606060))
+                }
+            }
+        }
         if (price != null) {
             Row(
                 Modifier
@@ -1207,48 +1254,6 @@ internal fun pathStationForTouch(
     }
 }
 
-private class ArenaMotionTimeline {
-    class Sample(val snapshot: MatchGameSnapshot, val receivedAtMs: Long) {
-        val troopsById = snapshot.troops.associateBy { it.id }
-        val projectilesById = snapshot.projectiles.associateBy { it.id }
-    }
-    class Frame(val before: Sample, val after: Sample, val latest: Sample, val fraction: Float, val elapsedMs: Long)
-
-    private val samples = ArrayDeque<Sample>(6)
-    private var presentedTime = Long.MIN_VALUE
-    private var wasPaused = false
-
-    fun push(snapshot: MatchGameSnapshot?, receivedAtMs: Long, paused: Boolean) {
-        if (snapshot == null) return
-        val last = samples.lastOrNull()?.snapshot
-        if (paused != wasPaused || (last != null && (last.phase != snapshot.phase ||
-                snapshot.elapsedMatchMs - last.elapsedMatchMs > 450L))) {
-            samples.clear()
-            presentedTime = Long.MIN_VALUE
-        }
-        wasPaused = paused
-        if (samples.lastOrNull()?.snapshot === snapshot) return
-        if (samples.lastOrNull()?.snapshot?.elapsedMatchMs == snapshot.elapsedMatchMs) samples.removeLast()
-        if (samples.size == 6) samples.removeFirst()
-        samples.addLast(Sample(snapshot, receivedAtMs))
-    }
-
-    fun frame(now: Long): Frame? {
-        val latest = samples.lastOrNull() ?: return null
-        val newestTime = latest.snapshot.elapsedMatchMs
-        val oldestTime = samples.first().snapshot.elapsedMatchMs
-        val target = (newestTime + (now - latest.receivedAtMs).coerceIn(0L, 300L) - 145L)
-            .coerceIn(oldestTime, newestTime)
-        presentedTime = maxOf(target, presentedTime.coerceAtMost(newestTime))
-        val afterIndex = samples.indexOfFirst { it.snapshot.elapsedMatchMs >= presentedTime }
-            .let { if (it < 0) samples.lastIndex else it }
-        val after = samples[afterIndex]
-        val before = samples[(afterIndex - 1).coerceAtLeast(0)]
-        val start = before.snapshot.elapsedMatchMs
-        val span = after.snapshot.elapsedMatchMs - start
-        return Frame(before, after, latest, if (span > 0) (presentedTime - start).toFloat() / span else 1f, presentedTime)
-    }
-}
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTroopSprite(
     sprite: ImageBitmap,

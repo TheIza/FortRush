@@ -24,7 +24,7 @@ import {
 const FIREBASE_JWKS = createRemoteJWKSet(
   new URL("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")
 );
-export const MATCHMAKING_VERSION = "online-friends-2026-12-11.1";
+export const MATCHMAKING_VERSION = "online-recovery-2026-12-12.1";
 const ONLINE_PROTOCOL = 1;
 const MATCH_STATE_INTERVAL_MS = 250;
 const RECONNECT_WINDOW_MS = 30_000;
@@ -426,6 +426,11 @@ export class WebSocketProbe {
 
   async pairCurrentQueue(queue) {
     const activeMatch = await this.ctx.storage.get("match");
+    if (activeMatch?.game && ["IN_MATCH", "SUDDEN_DEATH"].includes(activeMatch.phase)) {
+      advanceOnlineMatch(activeMatch, Date.now());
+      await this.ctx.storage.put("match", activeMatch);
+      if (activeMatch.phase !== "FINISHED") await this.scheduleAlarmAt(Date.now() + MATCH_STATE_INTERVAL_MS);
+    }
     if (activeMatch?.phase === "FINISHED" && activeMatch.game?.result) {
       await this.settleFinishedMatch(activeMatch);
       await publishGameState(this.ctx, activeMatch);

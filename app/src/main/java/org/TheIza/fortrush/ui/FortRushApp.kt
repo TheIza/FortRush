@@ -162,6 +162,7 @@ fun FortRushApp(
     var towerBuildError by remember { mutableStateOf<String?>(null) }
     var trainingSession by remember(userId) { mutableStateOf<LanTrainingSession?>(null) }
     var lanPaused by remember { mutableStateOf(false) }
+    var opponentReconnectDeadline by remember { mutableStateOf<Long?>(null) }
     var reconnectDeadline by remember { mutableStateOf<Long?>(null) }
     var snapshotReceivedAt by remember { mutableStateOf<Long?>(null) }
     var countdown by remember { mutableIntStateOf(0) }
@@ -229,6 +230,7 @@ fun FortRushApp(
                 pendingTroopActions = pendingTroopActions - event.actionId
                 towerBuildError = event.reason?.let(::buildTowerRejectionMessage)
             }
+            is LanMatchmakingEvent.OpponentConnection -> opponentReconnectDeadline = event.deadlineMs
             is LanMatchmakingEvent.Reconnecting -> {
                 reconnectDeadline = event.deadlineMs
                 lanPaused = true
@@ -289,6 +291,7 @@ fun FortRushApp(
         trainingSession = null
         lanPaused = false
         reconnectDeadline = null
+        opponentReconnectDeadline = null
         snapshotReceivedAt = null
         matchmakingStage = MatchmakingStage.SEARCHING
         matchmakingError = null
@@ -343,6 +346,7 @@ fun FortRushApp(
         trainingSession = null
         lanPaused = false
         reconnectDeadline = null
+        opponentReconnectDeadline = null
         snapshotReceivedAt = null
         matchmakingStage = MatchmakingStage.SEARCHING
         matchmakingError = null
@@ -364,6 +368,7 @@ fun FortRushApp(
         onlineMatchId = event.matchId
         retryOnlineAt = null
         reconnectDeadline = null
+        opponentReconnectDeadline = null
         lanPaused = false
         snapshotReceivedAt = SystemClock.elapsedRealtime()
         sharedMap = event.map
@@ -427,6 +432,7 @@ fun FortRushApp(
                                 onlineMatchId = null
                                 retryOnlineAt = null
                                 reconnectDeadline = null
+                                opponentReconnectDeadline = null
                                 lanPaused = false
                                 matchmakingStage = MatchmakingStage.ERROR
                                 matchmakingError = if (event.code == "CONNECTION_REPLACED") {
@@ -536,6 +542,7 @@ fun FortRushApp(
         matchmakingConnection = null
         retryOnlineAt = null
         reconnectDeadline = null
+        opponentReconnectDeadline = null
         lanPaused = false
         matchmakingStage = MatchmakingStage.ERROR
         matchmakingError = "No se pudo recuperar el resultado. Comprueba Internet e inténtalo de nuevo."
@@ -575,6 +582,7 @@ fun FortRushApp(
         matchResult = null
         lanPaused = false
         reconnectDeadline = null
+        opponentReconnectDeadline = null
         snapshotReceivedAt = null
         towerPlacements = emptyList()
         pendingTowerActions = emptyMap()
@@ -595,7 +603,7 @@ fun FortRushApp(
     }
     LaunchedEffect(matchmakingStage, sharedMap) {
         if (matchmakingStage == MatchmakingStage.LOADING_MAP && sharedMap != null) {
-            // This UI has decoded and drawn the server geometry before acknowledging load.
+            // Geometry has decoded successfully; no map preview is needed before countdown.
             matchmakingConnection?.mapLoaded()
         }
     }
@@ -649,6 +657,7 @@ fun FortRushApp(
         onlineMatchId = null
         retryOnlineAt = null
         reconnectDeadline = null
+        opponentReconnectDeadline = null
         trainingSession?.close()
         trainingSession = null
         lanMatchmakingRepository?.close()
@@ -984,6 +993,7 @@ fun FortRushApp(
                                 buildError = towerBuildError,
                                 isMatchActive = (gameState?.phase == "IN_MATCH" && !lanPaused),
                                 lanPaused = lanPaused,
+                                opponentReconnectDeadline = opponentReconnectDeadline,
                                 reconnectDeadline = reconnectDeadline,
                                 onlineReconnect = battleMode == BattleMode.ONLINE,
                                 snapshotReceivedAt = snapshotReceivedAt,
