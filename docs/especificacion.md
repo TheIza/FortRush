@@ -316,3 +316,10 @@ Las decisiones visuales de esta revisión prevalecen sobre los textos anteriores
 La presentación de muerte súbita con ambos muros vivos dura seis segundos, con cartel y filtro rojo, conservando el ganador de la comparación. El anfitrión LAN recibe aviso informativo si se desconecta su rival y conserva su simulación y controles activos. No cambian los plazos del cliente ni se añade migración de host.
 
 Añadir por código envía una solicitud que el destinatario acepta o deniega. Jugar juntos ofrece Misma Wi-Fi (Local) o Por Internet (Online), explicando ambas opciones. No se elige automáticamente ni se usa Internet como fallback de una partida Local. Ver DOCUMENTACION/REVISION_BETA_2026-12-12.md para comprobaciones reales y pendientes.
+
+
+## Cierre de la segunda beta · 12/12/2026
+
+Online es el modo inicial al abrir la app. Modo solitario concede las mismas monedas de perfil que una partida online: 250 por victoria, 100 por empate y 0 por derrota. El juego permanece local; el resultado terminado queda persistido y el premio se confirma al sincronizar con el servidor, mediante reconstrucción del motor e idempotencia. No modifica estadísticas online. No se cambian reglas ni balance.
+
+LAN usa protocolo 6, con comprobación periódica del enlace. Ambos deben instalar la APK actual. La desconexión informa al rival sin pausar la simulación autoritativa; se mantienen los 30 segundos del cliente y no hay migración de host. Ver DOCUMENTACION/CIERRE_ENTREGA_2026-12-12.md.

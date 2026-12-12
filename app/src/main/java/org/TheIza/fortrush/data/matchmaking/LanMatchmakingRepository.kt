@@ -51,6 +51,7 @@ internal sealed interface LanMatchmakingEvent {
     data class Battle(val map: MatchMap, val economy: MatchEconomySnapshot, val snapshot: MatchGameSnapshot, val paused: Boolean, val receivedAtMs: Long = android.os.SystemClock.elapsedRealtime()) : LanMatchmakingEvent
     data class Receipt(val actionId: String, val reason: String?) : LanMatchmakingEvent
     data class OpponentConnection(val deadlineMs: Long?) : LanMatchmakingEvent
+    data class SoloFinished(val proof: JSONObject) : LanMatchmakingEvent
     data object Paused : LanMatchmakingEvent
     data class Reconnecting(val deadlineMs: Long) : LanMatchmakingEvent
     data object BattleCancelled : LanMatchmakingEvent
@@ -409,7 +410,13 @@ internal class LanMatchmakingRepository(
                 lanNetworks.remove(network)
                 lanNetworkAvailable = lanNetworks.isNotEmpty() || hasLanNetwork()
                 trace("network.lost network=$network lanAvailable=$lanNetworkAvailable")
-                if (!lanNetworkAvailable) { discovered.clear(); guestJob?.cancel() }
+                if (!lanNetworkAvailable) {
+                    discovered.clear()
+                    if (prepared.get()) scope.launch {
+                        activeGuest?.background()
+                        activeBattle?.networkLost()
+                    } else guestJob?.cancel()
+                }
                 if (!lanNetworkAvailable && matched.get() && !prepared.get()) {
                     guestJob?.cancel()
                     emit(LanMatchmakingEvent.Searching(

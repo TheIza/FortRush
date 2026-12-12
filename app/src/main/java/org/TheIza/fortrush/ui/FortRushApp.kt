@@ -44,6 +44,7 @@ import org.TheIza.fortrush.data.nickname.NicknameApiException
 import org.TheIza.fortrush.data.nickname.NicknameProfile
 import org.TheIza.fortrush.data.nickname.OfflineChestStore
 import org.TheIza.fortrush.data.nickname.progressionErrorMessage
+import org.TheIza.fortrush.data.nickname.profileProgression
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.TheIza.fortrush.data.nickname.NicknameRepository
@@ -118,14 +119,17 @@ fun FortRushApp(
     val deckStore = remember(context) { LocalDeckStore(context) }
     var selectedDeck by remember(userId, deckStore) { mutableStateOf(deckStore.load(userId)) }
     var activeDeck by remember(userId) { mutableStateOf(defaultMatchDeck) }
-    var onlineEnabled by rememberSaveable(userId) { mutableStateOf(false) }
-    var battleMode by remember(userId) { mutableStateOf(BattleMode.LOCAL) }
+    var onlineEnabled by remember(userId) { mutableStateOf(true) }
+    var battleMode by remember(userId) { mutableStateOf(BattleMode.ONLINE) }
     val repository = remember { NicknameRepository() }
     val matchmakingRepository = remember { MatchmakingRepository() }
     var profile by remember(userId) { mutableStateOf<NicknameProfile?>(null) }
     var isLoading by remember(userId) { mutableStateOf(true) }
     var loadError by remember(userId) { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
+    val soloStore = remember(context, userId) { org.TheIza.fortrush.data.nickname.SoloRewardsStore(context, userId) }
+    var activeSoloId by remember(userId) { mutableStateOf<String?>(null) }
+    var soloRewardRevision by remember(userId) { mutableIntStateOf(0) }
     val chestStore = remember(context, userId) { OfflineChestStore(context, userId) }
     val progressionMutex = remember(userId) { Mutex() }
     var userCoins by remember(userId) { mutableIntStateOf(chestStore.current()?.coins ?: 0) }
@@ -224,6 +228,10 @@ fun FortRushApp(
                 matchResult = event.snapshot.result
                 lanPaused = event.paused && event.snapshot.result == null
                 matchmakingStage = MatchmakingStage.STARTED
+            }
+            is LanMatchmakingEvent.SoloFinished -> {
+                activeSoloId = event.proof.getString("matchId")
+                soloRewardRevision++
             }
             is LanMatchmakingEvent.Receipt -> {
                 pendingTowerActions = pendingTowerActions - event.actionId
@@ -593,7 +601,7 @@ fun FortRushApp(
         destination = MainDestination.MATCHMAKING
         lateinit var session: LanTrainingSession
         activeDeck = selectedDeck.toList()
-        session = LanTrainingSession(context, scope, activeDeck, cardLevels) { event ->
+        session = LanTrainingSession(context, scope, activeDeck, cardLevels, soloStore) { event ->
             scope.launch {
                 if (trainingSession === session) handleBattleEvent(event)
             }
@@ -728,10 +736,23 @@ fun FortRushApp(
         onDispose { manager.unregisterNetworkCallback(callback) }
     }
 
-    LaunchedEffect(userId, foregroundVisits, destination, profile?.nickname, networkOnline) {
+    LaunchedEffect(userId, foregroundVisits, chestOpeningId, soloRewardRevision, profile?.nickname, networkOnline) {
         if (profile?.nickname == null || !connected()) return@LaunchedEffect
         progressionMutex.withLock {
             try {
+                for (proof in kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { soloStore.pending() }) {
+                    try {
+                    val receipt = repository.settleSolo(proof)
+                    applyProgression(receipt.getJSONObject("progression").profileProgression())
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { soloStore.acknowledge(proof.getString("matchId")) }
+                    if (activeSoloId == proof.getString("matchId")) {
+                        matchResult = matchResult?.copy(profileRewardCoins = receipt.getInt("coinsAwarded"), profileRewardSettled = true)
+                    }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) {
+                        android.util.Log.w("FortRushSolo", "Se conserva una recompensa pendiente: ${error.javaClass.simpleName}")
+                    }
+                }
                 synchronizeChests()
                 if (progression == null) applyProgression(repository.loadProfile().progression)
                 chestStore.tickets(repository.loadOfflineChests())
@@ -997,7 +1018,7 @@ fun FortRushApp(
                                 reconnectDeadline = reconnectDeadline,
                                 onlineReconnect = battleMode == BattleMode.ONLINE,
                                 snapshotReceivedAt = snapshotReceivedAt,
-                                rewardsEnabled = battleMode == BattleMode.ONLINE,
+                                rewardsEnabled = battleMode != BattleMode.LOCAL,
                                 onBuildTower = ::requestTowerBuild,
                                 onDeployTroop = ::requestTroopDeploy,
                                 onSellTower = ::requestTowerSale,

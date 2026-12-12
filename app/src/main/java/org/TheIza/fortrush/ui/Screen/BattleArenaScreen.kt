@@ -78,7 +78,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import org.TheIza.fortrush.ui.components.gamePainterResource as painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -465,7 +465,7 @@ fun BattleArenaScreen(
                         localFeedback = null
                     } else if (pendingTroopCards.contains(card.wireId)) {
                         localFeedback = null
-                    } else if ((gameState?.troopCooldownRemainingMs?.get(playerNumber.toString())?.get(card.wireId) ?: 0L) > (clockNow - latestSnapshotAtMs)) {
+                    } else if (remainingCardCooldown(gameState?.troopCooldownRemainingMs?.get(playerNumber.toString())?.get(card.wireId) ?: 0L, latestSnapshotAtMs, SystemClock.elapsedRealtime()) > 0L) {
                         localFeedback = null
                     } else if (isMatchActive && onDeployTroop(card, position)) {
                         if (isDebugBotMode) {
@@ -867,7 +867,7 @@ private fun ArenaResultPanel(
                     )
                 }
                 else -> Text(
-                    "Guardando la recompensa en tu perfil…",
+                    "Recompensa pendiente de sincronizar",
                     color = Color(0xFFFFD66E), fontSize = 14.sp, fontWeight = FontWeight.Bold,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )

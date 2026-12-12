@@ -6,7 +6,7 @@ import { SourceTextModule } from "node:vm";
 const modules = new Map();
 const files = ["match-engine.mjs", "match-balance.mjs", "shared-map.mjs", "map-v2.mjs", "lan-engine.mjs"];
 for (const file of files) {
-  const resource = file === "lan-engine.mjs" ? "../src/main/assets/lan/" : "../../server/cloudflare-poc/src/";
+  const resource = "../../server/cloudflare-poc/src/";
   modules.set(file, new SourceTextModule(await readFile(new URL(resource + file, import.meta.url), "utf8"), { identifier: file }));
 }
 const module = modules.get("lan-engine.mjs");

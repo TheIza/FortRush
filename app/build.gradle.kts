@@ -9,7 +9,7 @@ plugins {
 val localProperties = Properties()
 val localPropertiesFile = rootProject.file("local.properties")
 if (localPropertiesFile.exists()) localPropertiesFile.inputStream().use(localProperties::load)
-val apiBaseUrl = localProperties.getProperty("fortRushApiBaseUrl", "http://10.0.2.2:3000").trimEnd('/')
+val apiBaseUrl = localProperties.getProperty("fortRushApiBaseUrl", "https://round-king-86b7.izarbelanuza06.workers.dev").trimEnd('/')
 val matchmakingBaseUrl = localProperties.getProperty("fortRushMatchmakingBaseUrl", apiBaseUrl).trimEnd('/')
 val ktorLanVersion = "3.6.2"
 val escapedApiBaseUrl = apiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -35,7 +35,7 @@ android {
 
     buildTypes {
         debug {
-            versionNameSuffix = "-campo-entrenamiento-1"
+            versionNameSuffix = "-entrega-20261212"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
         release {
@@ -92,7 +92,7 @@ dependencies {
 val lanEngineAssets = layout.buildDirectory.dir("generated/lanEngineAssets").get().asFile
 val syncLanEngineAssets = tasks.register<Sync>("syncLanEngineAssets") {
     from(rootProject.file("server/cloudflare-poc/src")) {
-        include("match-engine.mjs", "match-balance.mjs", "shared-map.mjs", "map-v2.mjs")
+        include("match-engine.mjs", "match-balance.mjs", "shared-map.mjs", "map-v2.mjs", "lan-engine.mjs")
     }
     into(lanEngineAssets.resolve("lan"))
 }

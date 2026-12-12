@@ -92,6 +92,7 @@ internal class LanBattleGuest(
                 if (message == null) error("El anfitrión cerró la conexión")
                 if (message.optString("matchId") != matchId) continue
                 when (message.optString("type")) {
+                    "battle.ping" -> socket.sendLan(lanFrame("battle.pong", matchId))
                     "match.countdown" -> emit(LanMatchmakingEvent.Countdown(message.getInt("seconds")))
                     "battle.receipt" -> {
                         pending.remove(message.optString("actionId"))

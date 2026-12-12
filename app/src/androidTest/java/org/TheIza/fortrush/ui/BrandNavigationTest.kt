@@ -31,8 +31,8 @@ class BrandNavigationTest {
         compose.setContent {
             FortRushTheme { WelcomeScreen(onGoogleSignInClick = { requests++ }) }
         }
-        compose.onNodeWithText("FortRush").assertExists()
-        compose.onNodeWithText("Iniciar sesión con Google").performClick()
+        compose.onNodeWithContentDescription("Iniciar sesión con Google").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Iniciar sesión con Google").performClick()
         compose.runOnIdle { assertEquals(1, requests) }
     }
 
@@ -48,6 +48,11 @@ class BrandNavigationTest {
         }
     }
 
+    @Test fun onlineIsTheInitialMode() {
+        compose.setContent { FortRushTheme { HomeScreen(userName = "Jugador") } }
+        compose.onNodeWithContentDescription("Online").assertIsOn()
+        compose.onNodeWithText("Online · Por Internet").assertIsDisplayed()
+    }
     @Test
     fun homeSwitchShowsWhichModePlayWillUseAndTrainingStaysSeparate() {
         val choices = mutableListOf<String>()
@@ -78,7 +83,7 @@ class BrandNavigationTest {
     }
 
     @Test
-    fun onlineSearchDisplaysTheServerQueue() {
+    fun onlineSearchHidesTechnicalQueuePosition() {
         compose.setContent {
             FortRushTheme {
                 MatchmakingScreen(
@@ -92,6 +97,6 @@ class BrandNavigationTest {
             }
         }
         compose.onNodeWithText("MODO ONLINE").assertIsDisplayed()
-        compose.onNodeWithText("Posición en cola: 2").assertIsDisplayed()
+        compose.onNodeWithText("Posición en cola: 2").assertDoesNotExist()
     }
 }

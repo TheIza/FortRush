@@ -431,3 +431,18 @@ El cliente LAN reintenta acciones pendientes con su mismo ID, y el host usa un t
 Comprobaciones: compilación debug, 80 pruebas del servidor, 32 JVM, 6 del puente Node LAN y 11 casos instrumentados distintos en ejecuciones dirigidas. La prueba Android real por WebSocket verifica despliegues del jugador 2, confirmaciones, doble envío sin doble cobro y rendición. La mejora de interpolación está probada con estados separados un segundo, pero falta medir y comparar su fluidez en ambos teléfonos. Las nuevas solicitudes de amistad todavía requieren repetir aceptación/denegación con dos cuentas reales desde la APK nueva.
 
 Worker final publicado: a8c7c9bc-288e-4187-bdce-bf2283e16a48. La salud pública anuncia online-recovery-2026-12-12.1. Copia de restauración previa y evidencias privadas fuera de Git. Se conserva la modificación local de selección del emulador. Lista completa, archivos y pruebas pendientes en DOCUMENTACION/REVISION_BETA_2026-12-12.md.
+
+
+## 12/12/2026 — Segunda beta y cierre para la entrega del 13/12
+
+La usuaria confirmó el funcionamiento online, amigos, finales, muros, torres, filtros de cartas, acceso y pantalla despierta. Solicitó corregir lentitud entre pestañas, bloqueo breve de tropas cerca del muro y detección de desconexión en ambos dispositivos; pidió Online como modo inicial y monedas en solitario. Después indicó que entrega mañana y pidió revisar toda la app sin añadir funciones grandes.
+
+Se comparten imágenes originales desde una caché y se decodifican fuera de la interfaz; navegar deja de volver a preparar cofres por red. Se corrigió el reloj negativo que podía bloquear una carta lista. Online arranca activado. El latido LAN detecta a un cliente silencioso sin depender solo del cierre TCP, y perder Wi-Fi ya no cancela la tarea de reconexión de una sesión preparada. Se conserva el combate autoritativo activo y no se muestran roles. Protocolo LAN 6: actualizar ambos móviles.
+
+Solitario conserva un registro completo al terminar y sincroniza una recompensa calculada por el servidor tras reconstruir el combate con el motor compartido. Se aplican 250/100/0 monedas por victoria/empate/derrota. Se verifican niveles, decisiones del bot y duplicados; la cola persiste offline. No se alteran estadísticas online, reglas de Firestore ni balance de combate. El saldo se confirma al recuperar Internet.
+
+Pruebas: 83 del servidor, 34 JVM, 6 del puente LAN y 38 casos instrumentados distintos superados entre la pasada completa y las repeticiones dirigidas. La primera pasada encontró tres pruebas con expectativas o firmas desactualizadas; se corrigieron y repitieron. Se verificó una grabación auténtica de QuickJS con Node. Pruebas reales Ktor: cliente silencioso, anfitrión que sigue desplegando, reconexión a estado actual y descarte de acciones antiguas. La caché mantuvo resolución 1080x2400; medición aislada: unos 101 ms por decodificación frente a 4,85 ms por acceso compartido en el emulador, sin atribuir esa cifra a FPS de teléfonos.
+
+Servicio de recompensas publicado en 4d5baf1e-32fd-4a44-a9fe-52327e0d8fa0; salud correcta y resultado sin autenticación rechazado con 401. El abono se comprobó con Firestore simulado; queda una victoria solitaria remunerada real y la comprobación mínima de la APK nueva en los dos móviles. Las desconexiones físicas superiores a 30 segundos siguen pendientes según la usuaria. Copia de restauración y evidencias privadas en segunda-beta-2026-12-12, fuera de Git.
+
+Se añadió una guía breve en README.md y el informe DOCUMENTACION/CIERRE_ENTREGA_2026-12-12.md con mediciones, limitaciones y mejoras pequeñas propuestas, sin implementarlas. Para la entrega se recomienda no ampliar el juego y repetir solo las comprobaciones críticas restantes.

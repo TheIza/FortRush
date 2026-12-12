@@ -1,7 +1,8 @@
+import { makeSoloProof } from "./test-support/solo-fixture.mjs";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { handleProfileApi, loadMatchProfiles, ProfileApiError } from "./src/profile-api.mjs";
+import { handleProfileApi, settleSoloProfile, loadMatchProfiles, ProfileApiError } from "./src/profile-api.mjs";
 import { WebSocketProbe } from "./src/index.mjs";
 
 test("profile API reserves nicknames atomically and enforces the cooldown", async () => {
@@ -222,6 +223,23 @@ test("profile API reserves nicknames atomically and enforces the cooldown", asyn
     assert.deepEqual(matchStorage.get("match").players.map(player => player.uid), ["alice", "bob"]);
     assert.deepEqual(matchStorage.get("queue").map(entry => entry.uid), ["general"]);
     assert.deepEqual(matchStorage.get("match").players.map(player => player.cardLevels), [{ ariete: 2 }, {}]);
+
+    await call("solo-user", "GET", "/api/profile/me");
+    const soloName = "projects/fortrush-test/databases/(default)/documents/Usuarios/solo-user";
+    const soloDoc = docs.get(soloName);
+    const { proof } = makeSoloProof();
+    soloDoc.fields.progresoCartas = firestoreValue(JSON.stringify({ariete: {level: 5, copies: 0}, espadachin: {level: 5, copies: 0}}));
+    const beforeSolo = Number(soloDoc.fields.monedas.integerValue);
+    const earned = await settleSoloProfile(env, "solo-user", proof);
+    assert.equal(earned.coinsAwarded, 250);
+    assert.equal(earned.progression.coins, beforeSolo + 250);
+    const repeated = await settleSoloProfile(env, "solo-user", proof);
+    assert.equal(repeated.progression.coins, earned.progression.coins);
+    await assert.rejects(settleSoloProfile(env, "solo-user", {...proof, coins: 9999}), error => error.code === "SOLO_RESULT_CONFLICT");
+    assert.equal(Number(docs.get(soloName).fields.monedas.integerValue), beforeSolo + 250);
+    const loss = makeSoloProof(true).proof;
+    loss.matchId = "solo-loss";
+    assert.equal((await settleSoloProfile(env, "solo-user", loss)).coinsAwarded, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }

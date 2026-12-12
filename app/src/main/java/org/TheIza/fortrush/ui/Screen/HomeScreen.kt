@@ -28,7 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import org.TheIza.fortrush.ui.components.gamePainterResource as painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,7 +52,7 @@ fun HomeScreen(
     onAttackClick: (() -> Unit)? = null,
     onTrainingClick: (() -> Unit)? = null,
     onFriendsClick: () -> Unit = {},
-    onlineEnabled: Boolean = false,
+    onlineEnabled: Boolean = true,
     onOnlineChanged: (Boolean) -> Unit = {},
     onDailyGiftClick: (() -> Unit)? = null
 ) {

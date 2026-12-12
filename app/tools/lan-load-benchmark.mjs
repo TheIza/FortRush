@@ -11,7 +11,7 @@ async function load(oldDir) {
     const isLan = name === "lan-engine.mjs";
     const path = oldDir && (isLan || name === "match-engine.mjs")
       ? `${oldDir}/${name.replace(".mjs", "-anterior.mjs")}`
-      : new URL((isLan ? "../src/main/assets/lan/" : "../../server/cloudflare-poc/src/") + name, import.meta.url);
+      : new URL("../../server/cloudflare-poc/src/" + name, import.meta.url);
     let source = await readFile(path, "utf8");
     if (isLan) source = source.replace("  return function command(", benchmarkSource + "  return function command(")
       .replace('    switch (op) {', '    if (op === "fixture") return seedRoster(action.troops, action.towers, time);\n    switch (op) {');

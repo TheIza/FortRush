@@ -3,7 +3,7 @@ package org.TheIza.fortrush.data.matchmaking
 import java.security.MessageDigest
 import java.util.UUID
 
-internal const val LAN_MATCH_PROTOCOL_VERSION = 5
+internal const val LAN_MATCH_PROTOCOL_VERSION = 6
 
 internal data class LanPlayerIdentity(
     val playerId: String,

@@ -31,11 +31,13 @@ class LanTrainingSessionTest {
             mapOf(MatchTroopCard.EXPLORADORES.wireId to 2)) {
             events.trySend(it)
         }
+        var recorded: JSONObject? = null
         suspend fun awaitBattle(matches: (LanMatchmakingEvent.Battle) -> Boolean): LanMatchmakingEvent.Battle =
             withTimeout(20_000) {
                 while (true) {
                     when (val event = events.receive()) {
                         is LanMatchmakingEvent.Battle -> if (matches(event)) return@withTimeout event
+                        is LanMatchmakingEvent.SoloFinished -> recorded = event.proof
                         is LanMatchmakingEvent.Failure -> error(event.message)
                         else -> Unit
                     }
@@ -88,6 +90,8 @@ class LanTrainingSessionTest {
             val finished = awaitBattle { it.snapshot.result != null }
             assertEquals("SURRENDER", finished.snapshot.result?.reason)
             assertEquals(2, finished.snapshot.result?.winnerPlayerNumber)
+            assertNotNull(recorded)
+            java.io.File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "solo-quickjs-proof.json").writeText(requireNotNull(recorded).toString())
         } finally {
             session.close()
         }

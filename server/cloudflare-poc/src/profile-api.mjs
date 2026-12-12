@@ -1,3 +1,4 @@
+import { verifySoloReplay } from "./solo-replay.mjs";
 import { importPKCS8, SignJWT } from "jose";
 import { MATCH_BALANCE } from "./match-balance.mjs";
 import { getNicknamePolicyMessage, validateNickname } from "../../src/nickname-policy.mjs";
@@ -857,6 +858,53 @@ export async function settleMatchProfiles(env, match) {
     } catch (error) {
       if (!(error instanceof ProfileApiError) || error.code !== "TRANSACTION_RETRY" || attempt >= 2) throw error;
       await new Promise((resolve) => setTimeout(resolve, 30 * (attempt + 1)));
+    }
+  }
+}
+
+
+/** Local winners/coins are never accepted as account writes: replay the original engine. */
+export async function settleSoloProfile(env, uid, proof) {
+  const token = await serviceAccessToken(env);
+  if (!proof || typeof proof.matchId !== "string" || !/^[a-zA-Z0-9-]{1,80}$/.test(proof.matchId)) {
+    throw new ProfileApiError("INVALID_SOLO_REPLAY", 400, "No se pudo verificar esta partida solitaria.");
+  }
+  const fingerprint = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proof))))]
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+  for (let attempt = 0; ; attempt++) {
+    const transaction = await beginTransaction(env, token);
+    try {
+      const userName = docName(env.FIREBASE_PROJECT_ID, "Usuarios", uid);
+      const ledgerName = docName(env.FIREBASE_PROJECT_ID, "ResultadosSolitario", uid + "_" + proof.matchId);
+      const documents = await batchGet(env, token, transaction, [userName, ledgerName]);
+      const user = documents.get(userName);
+      if (!user) throw new ProfileApiError("PROFILE_REQUIRED", 409, "Carga primero tu perfil.");
+      const ledger = documents.get(ledgerName);
+      if (ledger) {
+        if (readField(ledger, "huella") !== fingerprint) throw new ProfileApiError("SOLO_RESULT_CONFLICT", 409, "Esta partida ya tiene otro registro.");
+        await rollback(env, token, transaction);
+        return { coinsAwarded: readField(ledger, "monedas"), progression: viewProgression(user) };
+      }
+      const levels = Object.fromEntries(Object.entries(readCardProgress(readField(user, "progresoCartas"))).map(([id, card]) => [id, card.level]));
+      let result;
+      try { result = verifySoloReplay(proof, levels); }
+      catch { throw new ProfileApiError("INVALID_SOLO_REPLAY", 400, "No se pudo verificar esta partida solitaria."); }
+      const award = result.winnerPlayerNumber === null ? PROFILE_MATCH_REWARD.draw
+        : result.winnerPlayerNumber === 1 ? PROFILE_MATCH_REWARD.victory : PROFILE_MATCH_REWARD.defeat;
+      const coins = nonNegativeCounter(readField(user, "monedas")) + award;
+      await commit(env, token, transaction, [
+        updateWrite(userName, { monedas: coins }, { updateTime: user.updateTime }),
+        updateWrite(ledgerName, { usuario: uid, huella: fingerprint, monedas: award,
+          ganador: result.winnerPlayerNumber, duracionMs: result.elapsedMatchMs, version: proof.balanceVersion },
+          { exists: false, serverTimestamps: ["creadoEn"] })
+      ]);
+      const updated = structuredClone(user);
+      updated.fields.monedas = encodeField(coins);
+      return { coinsAwarded: award, progression: viewProgression(updated) };
+    } catch (error) {
+      await rollback(env, token, transaction);
+      if (error instanceof ProfileApiError && error.code === "TRANSACTION_RETRY" && attempt < 2) continue;
+      throw error;
     }
   }
 }

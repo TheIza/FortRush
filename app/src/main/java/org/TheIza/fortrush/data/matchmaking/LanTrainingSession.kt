@@ -17,6 +17,7 @@ internal class LanTrainingSession(
     private val scope: CoroutineScope,
     private val deck: List<String> = defaultMatchDeck,
     private val cardLevels: Map<String, Int> = emptyMap(),
+    private val resultStore: org.TheIza.fortrush.data.nickname.SoloRewardsStore? = null,
     private val onEvent: (LanMatchmakingEvent) -> Unit
 ) {
     private val actions = Channel<JSONObject>(32)
@@ -30,6 +31,7 @@ internal class LanTrainingSession(
         delivery = scope.launch { latestBattle.collect { if (it != null) onEvent(it) } }
         val host = LanBattleHost(context.applicationContext, UUID.randomUUID().toString(), actions, canPlay,
             AtomicBoolean(true), deck, trainingMatchDeck, cardLevels, emptyMap()) { event ->
+            if (event is LanMatchmakingEvent.SoloFinished) resultStore?.save(event.proof)
             if (event is LanMatchmakingEvent.Battle) latestBattle.value = event else onEvent(event)
         }
         job = scope.launch(Dispatchers.Default) {

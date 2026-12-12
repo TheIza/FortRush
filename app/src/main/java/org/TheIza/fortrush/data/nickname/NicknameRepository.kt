@@ -40,6 +40,8 @@ class NicknameRepository(
         request("POST", "/api/profile/friends", JSONObject().put("action", if (accept) "accept" else "decline").put("id", id))
     }
 
+    suspend fun settleSolo(proof: JSONObject): JSONObject = request("POST", "/api/solo/result", proof)
+
     suspend fun loadOfflineChests(): org.json.JSONArray =
         request("GET", "/api/profile/offline-chests").getJSONArray("tickets")
 

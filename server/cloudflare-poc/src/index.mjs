@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { handleProfileApi, hasFriend, loadMatchProfiles, ProfileApiError, settleMatchProfiles } from "./profile-api.mjs";
+import { handleProfileApi, settleSoloProfile, hasFriend, loadMatchProfiles, ProfileApiError, settleMatchProfiles } from "./profile-api.mjs";
 import { getNicknamePolicyMessage } from "../../src/nickname-policy.mjs";
 import { createSharedMap } from "./shared-map.mjs";
 import {
@@ -96,6 +96,12 @@ export default {
         return Response.json({ error: "AUTH_INVALID", message: "La sesión no es válida." }, { status: 401 });
       }
       try {
+        if (url.pathname === "/api/solo/result" && request.method === "POST") {
+          const headers = new Headers(request.headers);
+          headers.set("x-fortrush-verified-uid", identity.uid);
+          headers.delete("Authorization");
+          return env.TEST_ROOM.get(env.TEST_ROOM.idFromName("fort-rush-solo-validation")).fetch(new Request(request, { headers }));
+        }
         const result = await handleProfileApi(request, env, identity.uid, identity.email);
         console.log("profile-api", request.method, url.pathname, 200);
         return Response.json(result);
@@ -227,6 +233,31 @@ export class WebSocketProbe {
   }
 
   async fetch(request) {
+    if (new URL(request.url).pathname === "/api/solo/result") {
+      const uid = request.headers.get("x-fortrush-verified-uid");
+      if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return Response.json({ error: "AUTH_REQUIRED" }, { status: 401 });
+      try {
+        const reader = request.body?.getReader();
+        const chunks = []; let size = 0;
+        if (!reader) throw new ProfileApiError("INVALID_SOLO_REPLAY", 400, "Falta el registro de partida.");
+        while (true) {
+          const item = await reader.read();
+          if (item.done) break;
+          size += item.value.byteLength;
+          if (size > 1000000) { await reader.cancel(); throw new ProfileApiError("SOLO_REPLAY_TOO_LARGE", 413, "El registro de partida es demasiado grande."); }
+          chunks.push(item.value);
+        }
+        const bytes = new Uint8Array(size); let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        let proof;
+        try { proof = JSON.parse(new TextDecoder().decode(bytes)); }
+        catch { throw new ProfileApiError("INVALID_SOLO_REPLAY", 400, "El registro no es válido."); }
+        return Response.json(await settleSoloProfile(this.env, uid, proof));
+      } catch (error) {
+        console.warn("solo-reward", { code: error.code ?? "INTERNAL_ERROR" });
+        return Response.json({ error: error.code ?? "INTERNAL_ERROR", message: error instanceof ProfileApiError ? error.message : "No se pudo confirmar la recompensa. Se reintentará cuando haya conexión." }, { status: error.status ?? 500 });
+      }
+    }
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];

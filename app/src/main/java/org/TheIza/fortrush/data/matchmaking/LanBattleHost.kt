@@ -151,6 +151,12 @@ internal class LanBattleHost(
     @Volatile private var terminal = false
     val resumeToken: String = UUID.randomUUID().toString()
 
+    suspend fun networkLost() {
+        val link = active.get() ?: return
+        link.stop()
+        runCatching { link.socket.close() }
+    }
+
     suspend fun reconnect(message: JSONObject, link: Link): Boolean {
         if (message.optString("matchId") != matchId || message.optString("token") != resumeToken) return false
         val packet = latest ?: return false
@@ -175,12 +181,14 @@ internal class LanBattleHost(
         active.getAndSet(link)?.stop()
         emit(LanMatchmakingEvent.OpponentConnection(null))
         latest?.let { link.snapshots.trySend(it) }
+        val lastAck = java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtime())
         val reader = launch {
             try {
                 for (frame in link.socket.incoming) {
                     val msg = frame.lanJson() ?: continue
                     if (msg.optString("matchId") != matchId) continue
                     when (msg.optString("type")) {
+                        "battle.pong" -> lastAck.set(SystemClock.elapsedRealtime())
                         "battle.action" -> {
                             if (!terminal && remote.trySend(RemoteAction(link, msg)).isFailure) {
                                 link.replies.trySend(lanFrame("battle.receipt", matchId, JSONObject()
@@ -195,6 +203,20 @@ internal class LanBattleHost(
                 }
             } finally {
                 link.stop()
+            }
+        }
+        val heartbeat = launch {
+            try {
+                while (true) {
+                    kotlinx.coroutines.delay(1_000)
+                    check(SystemClock.elapsedRealtime() - lastAck.get() < 4_000) { "El enemigo no responde" }
+                    link.replies.send(lanFrame("battle.ping", matchId))
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                Log.i("FortRushLAN", "Se perdió la respuesta del enemigo")
+                link.stop()
+                runCatching { link.socket.close() }
             }
         }
         var lastSentSequence = -1L
@@ -245,6 +267,7 @@ internal class LanBattleHost(
             }
             link.stop()
             reader.cancel()
+            heartbeat.cancel()
         }
     }
 
@@ -274,9 +297,11 @@ internal class LanBattleHost(
                         filename = "lan-main.mjs", asModule = true
                     )
                     Log.i("FortRushLAN", "QuickJS map ms=${(SystemClock.elapsedRealtimeNanos() - beforeMap) / 1_000_000.0}")
-                    suspend fun execute(input: JSONObject): JSONObject = JSONObject(
-                        evaluate<String>("JSON.stringify(command(JSON.parse(${JSONObject.quote(input.toString())})))")
-                    )
+                    val transcript = JSONArray()
+                    suspend fun execute(input: JSONObject): JSONObject {
+                        if (first == null) transcript.put(JSONObject(input.toString()))
+                        return JSONObject(evaluate<String>("JSON.stringify(command(JSON.parse(${JSONObject.quote(input.toString())})))"))
+                    }
                     val setup = execute(JSONObject().put("op", "prepare"))
                     val mapMeta = setup.optJSONObject("map")?.optJSONObject("meta")
                     Log.i("FortRushLAN", "map seed=$seed shape=${mapMeta?.optString("archetype")} fallback=${mapMeta?.optBoolean("usedFallback")}")
@@ -318,6 +343,10 @@ internal class LanBattleHost(
                             }
                             if (result != null) {
                                 terminal = true
+                                if (first == null) emit(LanMatchmakingEvent.SoloFinished(JSONObject()
+                                    .put("matchId", matchId).put("seed", seed).put("deck", JSONArray(hostDeck))
+                                    .put("levels", JSONObject(hostLevels.filterKeys { it in hostDeck })).put("balanceVersion", setup.getJSONObject("balance").getString("version"))
+                                    .put("commands", transcript)))
                                 if (first != null) runCatching { results.save(matchId, state, fullGuest(packet), resumeToken) }
                                     .onFailure { Log.e("FortRushLAN", "No se guardó el resultado local", it) }
                             }
