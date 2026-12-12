@@ -22,14 +22,36 @@ data class NicknameProfile(
     val normalized: String?,
     val lastChangedAt: String?,
     val changeRemainingMs: Long,
-    val changeAvailableAt: String?
+    val changeAvailableAt: String?,
+    val progression: ProfileProgression? = null
 )
 
 class NicknameRepository(
     private val baseUrl: String = BuildConfig.FORT_RUSH_API_BASE_URL,
     private val tokenProvider: suspend () -> String = { currentFirebaseToken() }
 ) {
+    suspend fun loadFriends(): FriendDirectory =
+        FriendDirectory.fromJson(request("GET", "/api/profile/friends"))
+
+    suspend fun addFriend(code: String): Friend =
+        Friend.fromJson(request("POST", "/api/profile/friends", JSONObject().put("code", code)).getJSONObject("friend"))
+
+    suspend fun loadOfflineChests(): org.json.JSONArray =
+        request("GET", "/api/profile/offline-chests").getJSONArray("tickets")
+
     suspend fun loadProfile(): NicknameProfile = request("GET", "/api/profile/me").toProfile()
+
+    suspend fun progress(action: String, requestId: String, card: String? = null, expectedCopies: Int? = null): ProgressionReceipt {
+        val response = request("POST", "/api/profile/progression",
+            JSONObject().put("action", action).put("requestId", requestId).put("card", card)
+                .put("expectedCopies", expectedCopies))
+        val progression = response.optJSONObject("progression")?.profileProgression()
+            ?: throw IOException("El servidor no pudo confirmar tu progreso. Reintenta.")
+        val loot = response.optJSONArray("loot")
+        return ProgressionReceipt(progression,
+            if (loot == null) emptyList() else List(loot.length()) { loot.getString(it) },
+            response.optInt("earned"))
+    }
 
     suspend fun isAvailable(nickname: String): Boolean {
         val encoded = URLEncoder.encode(nickname, StandardCharsets.UTF_8.name())
@@ -51,7 +73,13 @@ class NicknameRepository(
     }
 
     private suspend fun request(method: String, path: String, body: JSONObject? = null): JSONObject {
-        val token = tokenProvider()
+        val token = try {
+            tokenProvider()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw IOException("No hay conexión. Vuelve a intentarlo cuando tengas Internet.", error)
+        }
         return withContext(Dispatchers.IO) {
             val connection = (URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
                 requestMethod = method
@@ -96,7 +124,8 @@ class NicknameRepository(
         normalized = optString("nicknameNormalized").takeIf { it.isNotBlank() && it != "null" },
         lastChangedAt = optString("lastNicknameChangeAt").takeIf { it.isNotBlank() && it != "null" },
         changeRemainingMs = optLong("nicknameChangeRemainingMs", 0L),
-        changeAvailableAt = optString("nicknameChangeAvailableAt").takeIf { it.isNotBlank() && it != "null" }
+        changeAvailableAt = optString("nicknameChangeAvailableAt").takeIf { it.isNotBlank() && it != "null" },
+        progression = optJSONObject("progression")?.profileProgression()
     )
 
     private companion object {

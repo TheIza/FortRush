@@ -9,7 +9,7 @@ const freezeRecursively = (value) => {
 // Bump this version whenever a match-affecting value changes. Matches keep a
 // copy so later deployments cannot silently alter an already-started game.
 export const MATCH_BALANCE = freezeRecursively({
-  version: "fort-rush-2026-11-24.1",
+  version: "fort-rush-2026-12-01.2",
   match: {
     durationMs: 240_000,
     suddenDeathDurationMs: 3_000,
@@ -40,6 +40,14 @@ export const MATCH_BALANCE = freezeRecursively({
         pathTravelMs: 25_000,
         cooldownMs: 3_000
       },
+      ariete: {
+        cost: 75, unitsPerDeployment: 1, health: 180, attackDamage: 2,
+        wallDamage: 34, castleDamage: 24, attackIntervalMs: 1_200, pathTravelMs: 32_000, cooldownMs: 6_000
+      },
+      exploradores: {
+        cost: 40, unitsPerDeployment: 2, health: 38, attackDamage: 7,
+        attackIntervalMs: 750, pathTravelMs: 16_000, cooldownMs: 3_000
+      },
       escudero: {
         cost: 55,
         unitsPerDeployment: 2,
@@ -49,7 +57,7 @@ export const MATCH_BALANCE = freezeRecursively({
         pathTravelMs: 30_000,
         cooldownMs: 3_000,
         damageReduction: {
-          againstArrow: { chance: 0.10, multiplier: 0.70 },
+          againstArrow: { chance: 1, multiplier: 0.70 },
           againstSword: { chance: 0.03, multiplier: 0.70 },
           againstCannon: { chance: 0, multiplier: 1 }
         }
@@ -64,6 +72,14 @@ export const MATCH_BALANCE = freezeRecursively({
         constructionCooldownMs: 0,
         rangeAsBoardWidth: 0.25
       },
+      frost_tower: {
+        cost: 105, damage: 3, attackIntervalMs: 1_000, projectileSpeed: 750,
+        constructionCooldownMs: 0, rangeAsBoardWidth: 0.20, slowMultiplier: 0.65, slowDurationMs: 1_200
+      },
+      ballista_tower: {
+        cost: 135, damage: 34, attackIntervalMs: 2_500, projectileSpeed: 950,
+        constructionCooldownMs: 0, rangeAsBoardWidth: 0.23, ramDamageMultiplier: 1.5
+      },
       cannon_tower: {
         cost: 130,
         damage: 20,
@@ -76,10 +92,31 @@ export const MATCH_BALANCE = freezeRecursively({
     }
   },
   structures: {
-    wallHealth: 500,
-    castleHealth: 400
+    wallHealth: 250,
+    castleHealth: 200
   }
 });
+
+export const DEFAULT_MATCH_DECK = Object.freeze(["espadachin", "escudero", "arrow_tower", "cannon_tower"]);
+export const MAX_CARD_LEVEL = 5;
+
+export function normalizeCardLevels(input, deck = [...Object.keys(MATCH_BALANCE.cards.troops), ...Object.keys(MATCH_BALANCE.cards.towers)]) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  return Object.fromEntries(deck.flatMap(id => {
+    const level = input[id];
+    return Number.isInteger(level) && level > 1 && level <= MAX_CARD_LEVEL ? [[id, level]] : [];
+  }));
+}
+
+export function levelStat(base, level) {
+  return base + Math.max(1, Math.floor(base / 10)) * (level - 1);
+}
+
+export function isValidMatchDeck(deck, cards = MATCH_BALANCE.cards) {
+  return Array.isArray(deck) && deck.length === 4 && new Set(deck).size === 4 &&
+    deck.every(id => typeof id === "string" && (Object.hasOwn(cards.troops, id) || Object.hasOwn(cards.towers, id))) &&
+    deck.some(id => Object.hasOwn(cards.troops, id)) && deck.some(id => Object.hasOwn(cards.towers, id));
+}
 
 export function cloneMatchBalance() {
   return structuredClone(MATCH_BALANCE);

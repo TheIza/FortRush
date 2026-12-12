@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
-import { handleProfileApi, ProfileApiError } from "./src/profile-api.mjs";
+import { handleProfileApi, loadMatchProfiles, ProfileApiError } from "./src/profile-api.mjs";
+import { WebSocketProbe } from "./src/index.mjs";
 
 test("profile API reserves nicknames atomically and enforces the cooldown", async () => {
   const originalFetch = globalThis.fetch;
@@ -121,6 +122,96 @@ test("profile API reserves nicknames atomically and enforces the cooldown", asyn
       call("bob", "PUT", "/api/profile/nickname", { nickname: "Fortaleza" }),
       (error) => error instanceof ProfileApiError && error.code === "NICKNAME_TAKEN"
     );
+    const operation = (uid, action, id, card, expectedCopies) => call(uid, "POST", "/api/profile/progression", {
+      action, requestId: "00000000-0000-4000-8000-" + String(id).padStart(12, "0"), card, expectedCopies
+    });
+    const gift = await operation("alice", "daily", 1);
+    assert.equal(gift.earned, 100);
+    assert.equal(gift.progression.coins, 125);
+    assert.deepEqual(await operation("alice", "daily", 1), gift);
+    await assert.rejects(operation("alice", "daily", 2), error => error.code === "DAILY_ALREADY_CLAIMED");
+    await assert.rejects(operation("alice", "chest", 3), error => error.code === "CHEST_NOT_ENOUGH_COINS");
+    const funded = docs.get(userName);
+    funded.fields.monedas = firestoreValue(300);
+    funded.fields.progresoCartas = firestoreValue(JSON.stringify({ ariete: { level: 1, copies: 20 } }));
+    const [opened, retry] = await Promise.all([operation("alice", "chest", 4), operation("alice", "chest", 4)]);
+    assert.equal(opened.loot.length, 5);
+    assert.equal(opened.progression.coins, 150);
+    assert.deepEqual(retry, opened);
+    assert.deepEqual(opened.progression.upgradeCosts, [5, 10, 15, 20]);
+    await assert.rejects(operation("alice", "upgrade", 6, "ariete"), error => error.code === "UPGRADE_APP_OUTDATED");
+    await assert.rejects(operation("alice", "upgrade", 7, "ariete", 10), error => error.code === "UPGRADE_COST_CHANGED");
+    const upgraded = await operation("alice", "upgrade", 5, "ariete", 5);
+    assert.equal(upgraded.progression.cards.ariete.level, 2);
+    assert.equal(upgraded.progression.cards.ariete.copies, 15 + opened.loot.filter(id => id === "ariete").length);
+    assert.deepEqual(await operation("alice", "upgrade", 5, "ariete", 5), upgraded);
+    await assert.rejects(operation("alice", "upgrade", 8, "ariete", 5), error => error.code === "UPGRADE_COST_CHANGED");
+    const profiles = await loadMatchProfiles(env, ["alice", "bob"]);
+    assert.equal(profiles.alice.cardLevels.ariete, 2);
+    assert.deepEqual(profiles.bob.cardLevels, {});
+    assert.equal(docs.get(userName).fields.campoExtra.stringValue, "se conserva");
+
+    await call("bob", "PUT", "/api/profile/nickname", { nickname: "Vigía" });
+    const friendsPath = "/api/profile/friends";
+    const aliceDirectory = await call("alice", "GET", friendsPath);
+    const bobDirectory = await call("bob", "GET", friendsPath);
+    assert.match(aliceDirectory.code, /^[0-9A-F]{10}$/);
+    assert.notEqual(aliceDirectory.code, bobDirectory.code);
+    assert.deepEqual(aliceDirectory.friends, []);
+    assert.deepEqual(await call("alice", "GET", friendsPath), aliceDirectory);
+    await assert.rejects(call("alice", "POST", friendsPath, { code: aliceDirectory.code }), error => error.code === "FRIEND_SELF");
+    await assert.rejects(call("alice", "POST", friendsPath, { code: "ZZ" }), error => error.code === "INVALID_FRIEND_CODE");
+    await assert.rejects(call("alice", "POST", friendsPath, { code: "0000000000" }), error => error.code === "FRIEND_NOT_FOUND");
+    const added = await call("alice", "POST", friendsPath, { code: bobDirectory.code.toLowerCase() });
+    assert.deepEqual(added, { friend: { id: "bob", nickname: "Vigía" } });
+    assert.deepEqual(await call("alice", "POST", friendsPath, { code: bobDirectory.code }), added);
+    assert.deepEqual((await call("bob", "GET", friendsPath)).friends, [{ id: "alice", nickname: "Fortaleza" }]);
+    assert.deepEqual((await call("alice", "GET", friendsPath)).friends, [added.friend]);
+    assert.equal(docs.get(userName).fields.monedas.integerValue, "150");
+
+    await call("offline-user", "GET", "/api/profile/me");
+    const offlineName = documentName("Usuarios", "offline-user");
+    docs.get(offlineName).fields.monedas = firestoreValue(300);
+    const prepared = await call("offline-user", "GET", "/api/profile/offline-chests");
+    assert.ok(prepared.tickets.length >= 2);
+    const [ticket1, ticket2] = prepared.tickets;
+    assert.equal(docs.get(offlineName).fields.monedas.integerValue, "300");
+    const open1 = await call("offline-user", "POST", "/api/profile/progression", { action: "chest", requestId: ticket1.requestId });
+    assert.deepEqual(open1.loot, ticket1.loot);
+    assert.deepEqual(await call("offline-user", "POST", "/api/profile/progression", { action: "chest", requestId: ticket1.requestId }), open1);
+    const open2 = await call("offline-user", "POST", "/api/profile/progression", { action: "chest", requestId: ticket2.requestId });
+    assert.deepEqual(open2.loot, ticket2.loot);
+    assert.equal(open2.progression.coins, 0);
+    assert.equal(Object.values(open2.progression.cards).reduce((sum, item) => sum + item.copies, 0), 10);
+
+    function socket(uid) {
+      let attachment = { uid };
+      return {
+        readyState: WebSocket.OPEN, send() {},
+        deserializeAttachment: () => attachment,
+        serializeAttachment: value => { attachment = value; }
+      };
+    }
+    const first = socket("alice"), second = socket("bob"), general = socket("general");
+    const matchStorage = new Map();
+    const probe = new WebSocketProbe({
+      getWebSockets: () => [first, second, general],
+      storage: {
+        get: async key => matchStorage.get(key),
+        put: async (key, value) => matchStorage.set(key, value),
+        setAlarm: async () => {}
+      }
+    }, env);
+    const deck = ["ariete", "espadachin", "arrow_tower", "cannon_tower"];
+    await probe.joinQueue(first, first.deserializeAttachment(), { requestId: "invalid", deck, targetUid: "general" });
+    assert.equal(matchStorage.has("queue"), false);
+    await probe.joinQueue(first, first.deserializeAttachment(), { requestId: "alice", deck, targetUid: "bob", cardLevels: { ariete: 5 } });
+    await probe.joinQueue(general, general.deserializeAttachment(), { requestId: "general", deck });
+    assert.equal(matchStorage.has("match"), false);
+    await probe.joinQueue(second, second.deserializeAttachment(), { requestId: "bob", deck, targetUid: "alice", cardLevels: { ariete: 5 } });
+    assert.deepEqual(matchStorage.get("match").players.map(player => player.uid), ["alice", "bob"]);
+    assert.deepEqual(matchStorage.get("queue").map(entry => entry.uid), ["general"]);
+    assert.deepEqual(matchStorage.get("match").players.map(player => player.cardLevels), [{ ariete: 2 }, {}]);
   } finally {
     globalThis.fetch = originalFetch;
   }

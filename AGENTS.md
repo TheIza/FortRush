@@ -17,3 +17,4 @@
 - Conserva el estado existente y prepara un backup recuperable antes de cambios de código o despliegues. No sobrescribas backups anteriores antes de verificar el nuevo.
 - No declares una compilación, prueba, despliegue o comportamiento manual como comprobado si no se ejecutó realmente. Distingue local, publicado y probado en dispositivos.
 - Tras cada tarea registra archivos tocados, comprobaciones reales, resultados y siguiente paso en `docs/progreso.md`; actualiza `docs/diario-ia.md` sin inventar aprendizajes personales de la usuaria.
+- Con cada mejora, decisión de producto o resultado de pruebas relevante, actualiza también `bitacora.md` en la raíz. Añade el prompt resumido, su fecha respaldada o la fecha de referencia, el cambio y qué se comprobó. Actualiza la fecha de cabecera y el estado de cierre cuando corresponda.

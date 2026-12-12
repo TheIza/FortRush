@@ -1,5 +1,7 @@
 # Diseño propuesto: protocolo LAN y matchmaking automático
 
+> Actualización de estabilidad: la política de desconexión de este documento histórico se sustituye por la de ESTABILIDAD_LAN.md. El anfitrión continúa el combate cuando el invitado pierde la conexión, con 30 s de espera solo en el cliente.
+
 **Estado:** diseño de la siguiente fase, autorizado el 27/11/2026. Aún no está integrado en FortRush. La validación entre dos móviles físicos sigue siendo un requisito obligatorio antes de considerar viable definitivamente el transporte.
 
 ## 1. Alcance y principios
@@ -127,3 +129,7 @@ Conserva las 30 decisiones/requisitos del prompt original y sus correcciones: do
 ## Estado de implementación
 
 Solo existe el prototipo aislado `lan-prototype`: NSD/WebSocket funciona en su prueba de loopback del emulador, y QuickJS pasó una matriz automatizada de seis trazas tras la ampliación del 27/11/2026. El matchmaking automático y este protocolo siguen siendo diseño y están pendientes de aprobación/implementación por fases. La prueba definitiva entre dos móviles físicos sigue pendiente obligatoria.
+
+## Protocolo 4 · Mazo de combate
+
+El mensaje `reserve` incluye el campo `deck`, una lista ordenada de cuatro IDs del invitado. El host valida IDs conocidos, ausencia de duplicados y al menos una tropa y una torre. El host fija su propio mazo al empezar la búsqueda. `battle.prepare` incluye ambos mazos en orden host, invitado. El motor conserva una copia para toda la partida y rechaza despliegue o construcción fuera del mazo del jugador que envió la acción mediante `CARD_NOT_IN_DECK`, antes de cobrar o modificar unidades. La reconexión conserva el mismo mazo. Las APK anteriores usan un protocolo incompatible.

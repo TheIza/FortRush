@@ -24,6 +24,8 @@
     dl { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; margin: 0; font-size: .78rem; color: #b9c7b5; }
     dt, dd { margin: 0; }
     dd { color: #f4f0df; font-variant-numeric: tabular-nums; text-align: right; }
+    .tower-ranges { display: none; }
+    #maps.show-ranges .tower-ranges { display: inline; }
     .slots-note { min-height: 1.2em; margin: 8px 0 0; color: #e0c783; font-size: .75rem; }
     @media (max-width: 1050px) { #maps { grid-template-columns: repeat(3, minmax(180px, 1fr)); } }
     @media (max-width: 760px) { body { padding: 14px; } #maps { grid-template-columns: repeat(2, minmax(145px, 1fr)); gap: 9px; } .scene { padding: 6px; } .details { padding: 9px; } }
@@ -33,24 +35,27 @@
 <body>
   <header>
     <h1>FortRush — generador de caminos v2</h1>
-    <p>Rejilla determinista de 12 semillas. Muestra el camino compartido, las plataformas de ambos jugadores, el alcance de torre y las métricas de cobertura. La decoración se incorporará en un paso posterior.</p>
+    <p>Rejilla determinista de 12 semillas. Muestra el camino compartido, las plataformas de ambos jugadores, el alcance de torre y las métricas de cobertura. El fondo sencillo deja ver la silueta y la posición de los huecos.</p>
+    <label><input id="show-ranges" type="checkbox"> Mostrar alcance de las torres</label>
     <div id="status" role="status" aria-live="polite">Generando mapas…</div>
   </header>
   <main id="maps" aria-label="Doce mapas de prueba"></main>
 
   <script type="module">
-    import { generateMap, inspectPath, inspectSlots } from "./src/map-v2.mjs";
+    import { MAP_ARCHETYPES, generateMap, inspectPath, inspectSlots } from "./src/map-v2.mjs";
 
-    const colors = {
-      "s-suave": "#d9ad69",
-      "doble-s": "#c99d5c",
-      "zigzag-diagonal": "#e2b873",
-      "horquilla-central": "#c99b5d",
-      "gran-c": "#d6a962"
+    const familyNames = {
+      "casi-recto": "Casi recto",
+      "curva-central": "Recto con curva central",
+      "zigzag-diagonal": "Zeta diagonal",
+      "doble-s": "Doble S",
+      "horquilla-central": "Horquilla"
     };
-    const seeds = Array.from({ length: 12 }, (_, index) => `debug-${String(index + 1).padStart(2, "0")}`);
     const host = document.querySelector("#maps");
     const status = document.querySelector("#status");
+    document.querySelector("#show-ranges").addEventListener("change", (event) => {
+      host.classList.toggle("show-ranges", event.currentTarget.checked);
+    });
     const esc = (value) => String(value).replace(/[&<>"']/g, (character) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
     })[character]);
@@ -61,7 +66,6 @@
       const line = path.map((point, index) => `${index ? "L" : "M"}${point.x},${point.y}`).join(" ");
       const road = map.path.width;
       const wallY = [height * 0.14, height * 0.86];
-      const palette = colors[map.meta.archetype] ?? "#d9ad69";
       const towerRange = map.meta.towerRange;
       const slotRadius = map.meta.slotRadius;
       const slots = (map.slots ?? []).map((slot) => {
@@ -87,9 +91,9 @@
         <rect width="${width}" height="${height}" fill="#72a842"/>
         <rect width="${width}" height="${height}" fill="url(#grass-${esc(map.meta.seed)})"/>
         <line x1="0" y1="${height / 2}" x2="${width}" y2="${height / 2}" stroke="#ffffff" stroke-opacity=".18" stroke-dasharray="20 20" stroke-width="4"/>
-        ${rangeCircles}
+        <g class="tower-ranges">${rangeCircles}</g>
         <path d="${line}" fill="none" stroke="#554125" stroke-width="${road + 24}" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="${line}" fill="none" stroke="${palette}" stroke-width="${road}" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="${line}" fill="none" stroke="#d9ad69" stroke-width="${road}" stroke-linecap="round" stroke-linejoin="round"/>
         ${gateMarkers}
         ${slots}
         <circle cx="${width / 2}" cy="${height * 0.925}" r="${road * 0.34}" fill="#b34c40" stroke="#71342b" stroke-width="8"/>
@@ -97,8 +101,8 @@
       </svg>`;
     }
 
-    function cardFor(seed) {
-      const map = generateMap(seed);
+    function cardFor(map) {
+      const seed = map.meta.seed;
       const validation = inspectPath(map.path);
       const slotsValidation = inspectSlots(map.slots, map.path);
       const metrics = validation.metrics;
@@ -107,7 +111,7 @@
       card.innerHTML = `
         <div class="scene">${svgFor(map, validation)}</div>
         <div class="details">
-          <div class="title-row"><h2>${esc(map.meta.archetype)}</h2><span class="badge ${validation.valid && slotsValidation.valid ? "" : "bad"}">${validation.valid && slotsValidation.valid ? "VÁLIDO" : "REVISAR"}</span></div>
+          <div class="title-row"><h2>${esc(familyNames[map.meta.archetype])}</h2><span class="badge ${validation.valid && slotsValidation.valid ? "" : "bad"}">${validation.valid && slotsValidation.valid ? "VÁLIDO" : "REVISAR"}</span></div>
           <dl>
             <dt>Semilla</dt><dd>${esc(seed)}</dd>
             <dt>Puntuación del mapa</dt><dd>${map.meta.score}/100</dd>
@@ -131,8 +135,17 @@
     }
 
     try {
-      for (const seed of seeds) host.append(cardFor(seed));
-      status.textContent = `Listo: ${seeds.length} semillas. Cada mapa evalúa 20 variantes con 7 huecos por jugador.`;
+      const groups = new Map(MAP_ARCHETYPES.map((family) => [family, []]));
+      for (let index = 0; index < 64; index += 1) {
+        const map = generateMap(`debug-${String(index + 1).padStart(2, "0")}`);
+        const group = groups.get(map.meta.archetype);
+        if (group.length < 2) group.push(map);
+        if ([...groups.values()].every((maps) => maps.length === 2)) break;
+      }
+      const examples = [...groups.values()].flat();
+      examples.push(generateMap("debug-extra-1"), generateMap("debug-extra-2"));
+      for (const map of examples) host.append(cardFor(map));
+      status.textContent = `${examples.length} semillas comparadas · 4 o 5 huecos por jugador según el mapa`;
     } catch (error) {
       status.textContent = `Error al generar el mapa: ${error.message}`;
       status.style.color = "#ffaaa2";

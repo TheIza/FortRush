@@ -181,3 +181,232 @@ Estado: implementado en el árbol local de `main`; **todavía no desplegado en C
 ### Comprobaciones reales
 - `:app:testDebugUnitTest` y `:app:assembleDebug --offline`: `BUILD SUCCESSFUL`.
 - No se afirma todavía una partida real de dos cuentas con esta APK. Si el error reaparece, el nuevo texto permitirá identificar el motivo exacto en el siguiente intento.
+
+## 26/11/2026 — renovación de sesión antes del WebSocket
+
+- La usuaria recibió `EOFException` al abrir el emparejamiento. El endpoint público continúa aceptando el handshake desde fuera; el cierre ocurre durante el arranque del socket Android, antes de `auth.ok`.
+- Android ahora solicita `getIdToken(true)` antes de abrir el WebSocket, evitando usar una credencial Firebase almacenada que haya caducado. Los cierres `closed`/`EOFException` se muestran como «El servidor cerró la conexión antes de autenticar la sesión».
+- `:app:testDebugUnitTest` y `:app:assembleDebug --offline`: `BUILD SUCCESSFUL`. Falta comprobarlo con la APK instalada en el móvil real.
+
+## 29/11/2026 — Diagnóstico de posiciones de cola al probar LAN
+
+La APK 1.0 instalada en el emulador solo incluía el matchmaking online. Se conectó Jugar al repositorio LAN en una base tomada del proyecto Android Studio y se corrigió la resolución NSD previa a leer TXT. Nueva APK 1.0-lan-diagnostico-2, firma verificada. Suite JVM Android 27/27, permiso, escucha CIO y registro NSD vistos en emulador API 37. Un cliente de prueba por ADB completó el handshake hasta Prepared. Pendiente descubrimiento mutuo y conexión directa con el móvil. Véanse las trazas en DOCUMENTACION/MIGRACION_LAN/DIAGNOSTICO_COLA_2026-11-29.md. No se avanzó el combate.
+
+## 29/11/2026 — Combate LAN con QuickJS
+
+La usuaria confirmó el matchmaking de la APK anterior entre móvil y emulador por Wi-Fi de router. Se integró la batalla LAN v2 en el proyecto de Android Studio, rama codex/lan-combate, con respaldo verificado de la base y los cambios locales. Archivos principales: app/build.gradle.kts, assets/lan/lan-engine.mjs, LanBattleHost.kt, LanBattleGuest.kt, LanResultStore.kt, LanMatchmakingRepository.kt, FortRushApp.kt y BattleArenaScreen.kt. La APK firmada se genera desde esa misma copia. Pruebas reales: 28/28 en Android JVM, 3/3 en el adaptador y 59/59 de regresión Node. En emulador, el host terminó una batalla vía ADB y guardó y devolvió el resultado. El fallo inicial de Gradle se corrigió usando el directorio generado concreto para los assets, y se resolvió QuickJS con la misma versión del prototipo. El saldo visual se congeló al finalizar y se comprobó en la compilación final. Pendiente validar dos APK en red física, hotspot, modo sin Internet y rendimiento real. Detalles en DOCUMENTACION/MIGRACION_LAN/COMBATE_LAN.md.
+
+## Estabilidad LAN · muros, sincronización y desconexiones
+
+Registro de la usuaria: 27 pruebas manuales, 18 superadas y 9 fallidas. En codex/lan-estabilidad se corrigió la parada frente a la puerta real, se acotó la interpolación y se separó la simulación del envío. Se aplicó el nuevo comportamiento de desconexión: el anfitrión continúa y el invitado se resincroniza con el estado actual dentro de su plazo. Pruebas 28/28 Android, 4/4 LAN y 59/59 motor/Worker. En instrumentación Android con 40 tropas y 14 torres, el tick medio bajó de 16,64 a 7,01 ms; los deltas medios de 7297 a 4561 bytes. Se generó la APK 1.0-lan-estabilidad-1. Archivos, alcance, metodología, análisis de defensa y pendientes en DOCUMENTACION/MIGRACION_LAN/ESTABILIDAD_LAN.md.
+
+## 30/11/2026 — Campo de entrenamiento
+
+La prueba visual del menú se sustituyó por una batalla local contra un bot. HomeScreen.kt y MatchmakingScreen.kt muestran el nuevo acceso y preparación; FortRushApp.kt dirige las acciones y los resultados a la arena habitual; LanTrainingSession.kt escoge acciones para el rival y LanBattleHost.kt reutiliza el mismo bucle QuickJS sin socket. La prueba Android LanTrainingSessionTest ejecutó despliegue y construcción en ambos lados, venta y rendición (1/1). Se compiló la app principal y pasaron las 28 pruebas JVM. En el emulador, al entrar por Inicio se vio el reloj, el bot derribó el muro y dañó el castillo. Lista separada de comprobaciones de red y del segundo dispositivo en DOCUMENTACION/MIGRACION_LAN/CAMPO_ENTRENAMIENTO.md.
+
+## 30/11/2026 — Ajustes de arena y menús
+
+`BattleArenaScreen.kt`, `LanBattleHost.kt` y `LanTrainingSession.kt` corrigen el dibujo repetido y la presentación de los estados; se ajustó el dibujo de murallas y la acción directa de destruir torres. `CardCatalog.kt` y `ProfileScreen.kt` corrigen los costes y el recorte del retrato. Compilación debug, 28 pruebas JVM y 4 pruebas instrumentadas superadas. En entrenamiento el p50 de fotograma bajó de 300 a 32 ms. 1.000 mapas distintos sobre 1.000, cinco formas y cero respaldos. Partida LAN completa con anfitrión Android emulado y cliente WebSocket de pruebas. Queda comprobar la fluidez del invitado Android y rendimiento visual a carga máxima. Detalles en DOCUMENTACION/MIGRACION_LAN/AJUSTES_ARENA.md.
+
+## 30/11/2026 — Vida de estructuras y margen del panel rival
+
+`BattleArenaScreen.kt` respeta el margen de la barra de estado de Android y muestra los máximos de vida que proporciona `MatchBalanceConfig` en ambos paneles. `match-balance.mjs` fija 250 de muro y 200 de castillo para nuevas partidas con la versión `fort-rush-2026-11-30.1`, compartida por el anfitrión LAN y el entrenamiento. Daño e intervalos de las tropas conservados. Se actualizaron la especificación, el ejemplo de protocolo y las pruebas del motor y de entrenamiento. Pasaron 59 pruebas Node, 4 del adaptador LAN y 28 pruebas unitarias Android. Compilación debug completada. Despliegue de Cloudflare fuera del alcance.
+En el emulador se verificó el panel separado de la barra de estado y ambos bandos con 250/250 de muro y 200/200 de castillo al empezar. Pasaron 4 pruebas instrumentadas.
+
+## 30/11/2026 — Paneles con escudo y capa del castillo
+
+`FortRushDialogPanel.kt` conserva la proporción del escudo y los remates, enmascara el brillo del PNG y centra el contenido en el área interior. `MatchmakingScreen.kt` y los tres diálogos de `NicknameDialog.kt` usan el mismo marco. `BattleArenaScreen.kt` dibuja el castillo propio por delante de las puertas con las coordenadas y tamaño existentes, en ambas orientaciones. Compilación debug y 28 pruebas unitarias Android superadas. Se verificaron visualmente la cuenta atrás de entrenamiento y el solapamiento del castillo propio en el emulador.
+
+## 30/11/2026 — Rediseño del botón Jugar
+
+`FortRushVisuals.kt` dibuja el botón principal en Compose con esquinas recortadas, relieve dorado y desplazamiento al pulsar. `HomeScreen.kt` lo centra y limita a 284 dp de ancho. Compilación debug y 28 pruebas unitarias superadas. Se revisó el botón en Inicio en el emulador y se verificó que al pulsarlo abre la búsqueda LAN.
+
+## 01/12/2026 — Franja de despliegue y bitácora
+
+`BattleArenaScreen.kt` resalta en rojo la franja central y todo el camino del rival al seleccionar una tropa. El tramo propio permanece en verde. Compilación debug y 28 pruebas unitarias superadas. Se verificó la franja en el emulador desde Campo de entrenamiento. Se añadió `bitacora.md` en la raíz con los prompts, sus fechas de referencia y los resultados documentados.
+
+## 01/12/2026 — Mantenimiento de la bitácora
+
+La usuaria pidió actualizar la bitácora con cada mejora. Se incorporó el requisito a AGENTS.md y se registró la decisión en bitacora.md.
+
+## 01/12/2026 — Caminos distintos y cuatro o cinco huecos
+
+`map-v2.mjs` genera casi recto, recto con curva central, zeta diagonal, doble S y horquilla, con geometría propia y variación por semilla. Cada partida asigna 4 o 5 huecos por jugador, elegidos junto al recorrido y rotados 180° para el rival. Las familias estrechas tienen mínimos de ancho y longitud propios. Las validaciones de curva, separación, puerta, límites y simetría siguen aplicándose. Se actualizó el visor `debug-map.html`, la estadística y las pruebas de mapa, LAN y carga. `npm run map:stats` midió 1.000 caminos distintos, 0 respaldos y 0 fallos. Las cinco formas representaron entre el 18 % y el 22,8 %. Hubo 527 partidas de cuatro huecos por lado y 473 de cinco. Al agrupar coordenadas en celdas de 30 unidades hubo de 106 a 174 disposiciones por familia. Margen mínimo 35,27 dp para un tablero de 320 dp. Compilación debug y 4 pruebas del adaptador LAN superadas. Pendiente de beta de estrategia y dificultad con un segundo jugador.
+Validación final: 59 pruebas Node y dos de instrumentación Android superadas. En el emulador se comprobó combate de entrenamiento y carga con 40 tropas y 10 torres. El visor generó 12 ejemplos válidos con al menos dos por familia. El paquete debug se instaló en el emulador. La copia de recuperación incluye la APK anterior y los archivos previos a esta fase.
+
+## 01/12/2026 — Cierre de Destruir al tocar fuera y revisión de jugabilidad
+
+`BattleArenaScreen.kt` limpia la selección de una torre al tocar el camino o una zona libre. `ArenaDestroyTowerTest.kt` comprueba ambos toques, que no se vende al cerrar y que al reabrir basta una pulsación de Destruir. Compilación debug y prueba de instrumentación superadas en el emulador.
+
+En el motor de Node se probó una semilla por cada una de las cinco familias nuevas, con la defensa ya equipada con sus 4 o 5 torres de flechas y sin tropas defensoras. En 120 s, a intervalos alternos de 9 s, ningún muro recibió daño. En las mismas condiciones, enviando el espadachín tres segundos después del escudero en cada pareja de oleadas, cuatro muros conservaron 250 puntos y el del mapa casi recto quedó en 240. El ensayo mide una defensa ya montada. Falta comparar la estrategia en partidas reales, con las torres construidas con monedas durante la partida. Se sugirió reforzar el papel de escolta del escudero para probar un contraataque coordinado. El balance no se modificó.
+
+## 01/12/2026 — Escudo contra flechas y fichas de cartas
+
+`match-balance.mjs` fija un 30 % de reducción para cada flecha recibida por un escudero. El cañón sigue aplicando daño completo y se conserva la defensa probabilística contra la espada. El balance compartido pasa a `fort-rush-2026-12-01.1`. `CardsScreen.kt` abre una ficha al tocar una carta y `CardCatalog.kt` toma los valores del mismo balance JavaScript empaquetado con el combate. Los detalles muestran coste, ataque, vida, poder, alcance para torres y contra qué es fuerte la carta. Las torres no tienen puntos de vida en el motor actual.
+
+Pasaron 13 pruebas de motor y balance, 4 del adaptador LAN, 28 unitarias de Android y 2 instrumentadas en el emulador. La instrumentación abre y cierra las cuatro fichas, comprueba los datos mostrados y juega una sesión de entrenamiento. En el ensayo de cinco mapas y 120 s con la defensa ya construida, los ataques coordinados pasaron de derribar 0 muros a derribar 2, en casi recto y zeta diagonal. Los tres mapas con cinco torres de flechas mantuvieron el muro intacto. Queda la beta con ambos jugadores construyendo durante la partida.
+
+## 01/12/2026 — Escudo de FortRush, fondo azul y navegación inferior
+
+Se adaptó el escudo aportado por la usuaria al PNG transparente `app/src/main/res/drawable-nodpi/fort_rush_crest.png`. En el editor de imágenes integrado se pidió conservar la torre, el escudo azul, el borde dorado, las banderas y la flecha con sus destellos, retirando el fondo blanco exterior. Los recursos de Android incorporan el icono adaptativo y una variante compatible con Android anterior a API 26. `WelcomeScreen.kt` presenta el escudo y el botón de acceso con Google conserva su acción. `HomeScreen.kt` integra el escudo en la cabecera. `FortRushVisuals.kt` dibuja el fondo azul de los menús y `FortRushBottomBar.kt` presenta tres pestañas etiquetadas con realce dorado para la activa. Inicio, Cartas y Perfil reservan el espacio de la barra y el margen de navegación del sistema.
+
+APK debug instalada. Pasaron 28 pruebas unitarias y tres instrumentadas, incluidas la acción de la bienvenida, la selección de pestañas y las fichas. Se abrieron las tres pantallas principales desde la barra real del emulador y se revisaron las capturas. No se inició otra sesión de Google ni se desplegó el código.
+
+## 01/12/2026 — Restauración del fondo verde y retirada del logo de Inicio
+
+Se restauraron los PNG originales de Inicio, Cartas, Perfil y emparejamiento con el mismo escalado. Los tres archivos de fondo coinciden byte a byte con los del historial. La bienvenida usa el mismo fondo verde de Inicio y mantiene el escudo nuevo. Se retiró el escudo de la cabecera de Inicio. El icono de Android y la barra inferior de pestañas se conservan.
+
+Compilación debug instalada en el emulador. Se revisó visualmente Inicio con su fondo verde y sin escudo en la cabecera. Pasaron 28 pruebas unitarias y tres instrumentadas de bienvenida, navegación y fichas de cartas.
+
+## 01/12/2026 — Ocho cartas y mazo de cuatro
+
+Se añadieron Ariete, Exploradores, Torre de escarcha y Balista al catálogo y a la arena, con PNG transparentes inspirados en las tropas y torres existentes. El editor integrado recibió el encargo de producir una hoja de cuatro sprites aislados, con los contornos, proporciones y sombreado de las referencias de FortRush. Los recursos finales están en `drawable-nodpi` y la mano reutiliza su marco habitual.
+
+`CardsScreen.kt`, `CardCatalog.kt` y `FortRushApp.kt` permiten sustituir cartas y guardar por cuenta un mazo local de cuatro, con una tropa y una torre como mínimo. Se añade el mazo al protocolo 4. `LanBattleHost.kt` y `lan-engine.mjs` validan ambos mazos y rechazan acciones que usen cartas fuera del mazo del participante. El bot usa las cuatro cartas nuevas. `match-engine.mjs` aplica el daño de asedio, la velocidad de Exploradores, la ralentización no acumulable y el daño adicional de Balista contra Ariete. Balance inicial `fort-rush-2026-12-01.2`, documentado en la especificación.
+
+Compilación debug y 28 pruebas unitarias Android. Cuatro pruebas instrumentadas comprobaron editar, impedir guardar un mazo incompleto, mostrar solo las cuatro cartas elegidas, abrir fichas y jugar contra el bot. Cinco tests del adaptador LAN y los casos de combate de las nuevas cartas pasaron en Node. Una partida con anfitrión Android emulado y cliente WebSocket aceptó su mazo propio, construyó la Torre de escarcha, desplegó Exploradores, se resincronizó y recuperó el resultado. Se guardó la APK previa y una copia verificada de los archivos afectados. Queda ajustar el balance en beta y probar la misma compilación entre dos móviles.
+La suite completa Node terminó con 61 pruebas superadas y se revisó el catálogo visualmente en el emulador.
+
+## 01/12/2026 — Guardado automático del mazo válido
+
+La usuaria informó que al entrar en Campo de entrenamiento aparecía el mazo anterior y que los cambios desaparecían al volver al menú. El editor solo guardaba al pulsar un botón separado y el emulador todavía carecía del archivo de mazos guardados. `CardsScreen.kt` confirma cada edición válida de cuatro cartas sin pulsación adicional e indica «Guardado». Si la edición queda incompleta, conserva el último mazo válido para jugar. `MatchDeck.kt` conserva la persistencia local por cuenta y `FortRushApp.kt` sigue fijando ese mazo al arrancar una partida.
+
+Compilación debug y 28 pruebas unitarias. Cuatro pruebas instrumentadas superadas en el emulador. Se sustituyó Espadachín por Ariete en una cuenta de prueba, se volvió a leer su mazo guardado, se comprobó la mano y se regresó al editor. Una sesión real contra el bot desplegó Exploradores desde un mazo personalizado.
+
+## 01/12/2026 — Auditoría de estabilidad y preparación online
+
+112 casos ejecutados. 112 superados, 0 fallidos y 0 omitidos. Se verificaron los resultados de Node, Android unitario, Android instrumentado y recorridos en la APK debug. La muestra de mapas produjo 1.000 geometrías distintas, cinco familias y cero respaldos. El informe conserva el resultado individual, las mediciones de QuickJS y las comprobaciones físicas pendientes.
+
+El Worker respondió HTTP 200 con un balance anterior al de Android. Antes de una beta online, hay que desplegar versiones compatibles, separar emparejamiento y partidas simultáneas, validar ambos mazos y comprobar reconexiones y recompensas. Se conservan LAN y Campo de entrenamiento. Esta fase modificó solo la documentación y no desplegó infraestructura.
+
+[Informe y matriz de pruebas](../DOCUMENTACION/QA_2026-12-01.md)
+
+## 01/12/2026 — Selector Online y paridad con LAN
+
+Inicio muestra un interruptor «Online» y la modalidad que abrirá «Jugar». La búsqueda distingue red local y cola de Cloudflare. La arena indica Local, Online o Entrenamiento. El campo de entrenamiento sigue disponible en ambos estados del interruptor.
+
+Android envía al Worker el mazo guardado y espera confirmación en `game_start`. En el servidor, ambos modos comparten validación del mazo, mapa, balance, simulación y cálculo de la posición de las puertas. Se corrigió el uso del mazo inicial y la confirmación visual de Escarcha y Balista en online. La cola, el límite de una partida y la infraestructura de cuentas se conservan.
+
+Despliegue directo de `round-king-86b7` con Wrangler, versión `8cf67ecc-ad54-490f-94b9-7dcb37003467`. La ruta de salud devolvió el protocolo publicado `online-decks-2026-12-01.1`, el mapa `v2` y el balance `fort-rush-2026-12-01.2`. Se guardó la versión anterior como punto de restauración.
+
+Pasaron 62 casos de Node del servidor, 5 del adaptador LAN, 28 unitarios de Android y 14 instrumentados. La APK entró en la cola autenticada del Worker y pudo cancelarla, abrió el bot con Online activado y buscó en LAN al apagarlo. Pendientes el duelo completo online con dos cuentas y la comprobación acordada de reconexión, resultado y recompensas.
+
+## 11/12/2026 — Reconexión online
+
+Se adaptaron `index.mjs`, `match-engine.mjs`, `MatchmakingRepository.kt`, `FortRushApp.kt` y `BattleArenaScreen.kt`. El Worker comprueba la pertenencia a la partida con la identidad de Firebase, aplica los plazos individuales de 30 segundos y mantiene la simulación. Android bloquea los controles mientras recupera el estado. Si ninguno vuelve a tiempo se cancela sin recompensa. Se conserva el resultado normal si el combate termina primero.
+
+Pasaron 70 pruebas del Worker, incluidas 8 de reconexión, y 5 del motor LAN. Una prueba con dos conexiones WebSocket reales contra el código del Worker en local comprobó el corte abrupto, la continuidad del rival, la recuperación de tropas y economía, una construcción posterior, la rendición y la consulta del resultado. Esa prueba usa identidades simuladas. El duelo entre dos cuentas reales desde redes diferentes queda pendiente, incluido el abono en Firebase.
+
+La APK debug compiló. Pasaron 28 pruebas JVM y 16 en Android Emulator, incluidas las dos nuevas de recuperación y cancelación. Cloudflare sirve `online-resume-2026-12-11.1` en la versión `3bc71857-9619-4317-86dc-c681207049da`, con el balance vigente. La APK entró en la cola autenticada del Worker publicado y pudo cancelarla. El entrenamiento abrió con Online activado y la búsqueda LAN volvió a Inicio al cancelar. Quedó guardado el despliegue anterior como punto de restauración.
+
+## 11/12/2026 — Regalos, cofres y mejoras
+
+Se añadió la progresión en `progression.mjs`, `profile-api.mjs` y la pestaña Android `ProgressionScreen.kt`. `FortRushApp.kt` presenta el regalo en la primera apertura de Inicio. `CardsScreen.kt` muestra copias, niveles y bonificaciones junto a las estadísticas base. El motor compartido aplica los niveles de cada jugador. LAN usa el protocolo 5 y ambas instalaciones deben actualizarse para jugar entre sí.
+
+Pasaron 75 pruebas del Worker y seis del motor LAN. Entre ellas se verificaron el ciclo de siete regalos, la acumulación de copias, una mejora, el rechazo de niveles inválidos y una apertura simultánea con el mismo identificador que solo descontó 150 monedas. El emparejamiento probado cargó los niveles del perfil y descartó los que declaraba el cliente. Firestore se simuló en las pruebas que modifican el saldo.
+
+Cloudflare sirve `online-card-levels-2026-12-11.1` en la versión `9fc4c52a-cb28-4460-8928-1d1f37e7936c`. Se conservó la versión anterior como punto de restauración y no se cambiaron las reglas de Firestore.
+
+La APK debug compiló y se instaló. Pasaron 28 pruebas JVM y 19 en el emulador, incluidas las de calendario, animación y entrega visual de cinco copias, barra de copia y bonificación. En entrenamiento, los Exploradores del jugador a nivel 2 aparecieron con 41 de vida máxima.
+
+Con el Worker publicado, el emulador mostró el regalo automáticamente, la pestaña Cofre a 150 monedas y el progreso de Cartas. La APK entró en la cola online. En una partida LAN con el emulador como anfitrión, los Exploradores del invitado a nivel 2 conservaron 41 de vida máxima. Se comprobaron también reconexión y recuperación del resultado. Quedan por probar una compra y una mejora con una cuenta real y un duelo online de dos cuentas con niveles distintos.
+
+## 11/12/2026 — Ficha de carta y vista del cofre
+
+`CardsScreen.kt` presenta la ilustración y el nombre arriba, las bonificaciones al lado de cada estadística y el progreso de copias en una barra continua. `ProgressionScreen.kt` dibuja el cofre con madera, metal y una cerradura trabajada, conserva la apertura animada y acerca los premios al cofre. Se retiró el mensaje de acumulación y se conservaron los avisos de error o saldo insuficiente. `FortRushBottomBar.kt` pone Cofre al principio.
+
+La APK debug compiló y pasó 11 pruebas instrumentadas de progresión, cartas y navegación. En el emulador se revisaron las capturas del cofre y de la ficha real de Balista de nivel 2. La apertura se probó con cinco copias simuladas.
+
+## 11/12/2026 — Costes por nivel y despliegue de tropas
+
+`progression.mjs` fija 5, 10, 15 y 20 copias. `ProfileProgression.kt` y `CardsScreen.kt` muestran el coste de la próxima mejora. `profile-api.mjs` valida el coste confirmado contra el nivel guardado antes de debitar las copias, incluso si la carta cambió desde otro dispositivo.
+
+`BattleArenaScreen.kt` da prioridad a un toque válido del camino al seleccionar tropa y muestra avisos breves dentro de la arena cuando una acción falla. El arrastre de torres usa las comprobaciones vigentes al soltar. En la APK anterior se reprodujo el fallo con Exploradores en la cuarta posición y un toque dentro del área de un hueco.
+
+La misma prueba pasó con la APK corregida en ambas orientaciones del tablero. Pasaron 75 casos del Worker, 28 de Android JVM y 10 instrumentados. Se publicó `online-card-levels-2026-12-11.2` y la Balista del perfil real mostró `Nivel 2 · 11/10` sin aplicar la mejora.
+
+
+## 11/12/2026 — Amigos y auditoría del Campo de entrenamiento
+
+- Inicio sustituye el engranaje por el icono de una persona. `HomeScreen.kt`, `FortRushApp.kt` y `FriendsScreen.kt` enlazan el directorio, el botón **Añadir amigo** y los duelos **Online** o **Local**. Ambos jugadores eligen al otro y el mismo modo.
+- `NicknameRepository.kt` y `FriendDirectory.kt` cargan el código y guardan una copia de la lista por cuenta para duelos LAN sin Internet. `MatchmakingRepository.kt` y `MatchmakingScreen.kt` envían y muestran el objetivo online. `LanMatchmakingRepository.kt` y `LanMatchProtocol.kt` comprueban la pareja en descubrimiento y reserva. `nav_amigos.xml` contiene el nuevo icono.
+- En el Worker, `src/profile-api.mjs` registra el código y la amistad recíproca en Firestore. `src/index.mjs` valida la amistad y exige búsqueda recíproca con una única partida online simultánea. `profile-api.test.mjs` verifica el alta idempotente, los códigos inválidos y la separación de la cola general.
+- Verificación de Amigos: 75 pruebas del Worker y 28 pruebas JVM de Android superadas. Se compiló e instaló la APK debug en el emulador. Desde Inicio se abrió Amigos, Cloudflare devolvió el código y el formulario recibió el rechazo del código propio. La versión publicada del Worker es `online-friends-2026-12-11.1`, comprobada en `/health`. Pendiente: añadir un amigo real y completar un duelo dirigido Online y otro Local con dos cuentas y dispositivos.
+- Auditoría del entrenamiento: una partida pasiva completa en el emulador confirmó que el bot avanza, ataca el muro y puede destruir el castillo. Se verificaron 6 pruebas instrumentadas y 6 pruebas del motor LAN. Una prueba de recreación quedó inconclusa por espera de Compose. La vista del ataque mantiene un fotograma fijo y el bot puede dejar de enviar tropas al reservar monedas para una torre. Queda pendiente reproducir la inmovilidad concreta comunicada por el usuario y acordar las correcciones. El código del bot quedó intacto.
+
+
+## 11/12/2026 — Golpes visibles y despliegues del bot
+
+- `LanTrainingSession.kt` conserva la cadencia y alternancia de decisiones. Si la torre prevista cuesta más que el saldo, prueba la tropa preferida y luego otra tropa asequible. Si no alcanza para ninguna, espera hasta la siguiente decisión.
+- `match-engine.mjs` incluye en cada tropa la marca del último ataque real. `MatchmakingRepository.kt` la lee de forma opcional y `BattleArenaScreen.kt` dibuja una embestida y un destello breves en la dirección del ataque. El marcador, la barra de vida y la posición autoritativa se mantienen en el punto de contacto. Costes, daño y frecuencia de ataque se conservan.
+- `match-engine.test.mjs` comprueba la ausencia de marca durante la marcha y su aparición en el asedio. `LanTrainingSessionTest.kt` verifica la alternativa con 50 monedas, la espera sin fondos, la construcción con 110 y la recepción de un golpe real de QuickJS durante una partida.
+- 18 pruebas del motor Node, 28 de Android JVM y 1 instrumentada superadas. Se compiló la APK debug y se observó en el emulador la animación frente a la puerta. La partida pasiva terminó en derrota tras 110,1 s de observación y volvió a Inicio en el mismo proceso, con el saldo del perfil igual y sin nuevos cierres fatales registrados. Esta fase se comprobó en Campo de entrenamiento.
+
+
+## 11/12/2026 — Verificación de Amigos
+
+- Alta por código: dos perfiles de prueba en Firestore simulado aparecen en ambas listas tras una sola alta. Se verificaron repetición idempotente, rechazo de código propio y separación de la búsqueda general.
+- Local: dos Android emulados con identidades de prueba se descubrieron por NSD, confirmaron la reserva y recibieron el mismo identificador de partida, la cuenta atrás completa, tropas de ambos lados y la victoria/derrota correspondientes al rendirse uno. 2/2 ejecuciones instrumentadas en la prueba final. Con un invitado por WebSocket de diagnóstico se confirmó además el rechazo de una pareja incorrecta.
+- Online: dos perfiles de prueba completaron el flujo del código del Worker en Node con Firestore simulado. Vieron el mismo mapa, desplegaron por ambos lados y recibieron el resultado tras rendición. Pasaron 18 pruebas de regresión de perfiles y partidas. El endpoint público de salud confirmó `online-friends-2026-12-11.1`.
+- Incidencia de pruebas: dos instancias del mismo AVD tenían la misma dirección Wi-Fi (`10.0.2.16`). En un intento inicial entre dos AVD con IP diferentes se detectó por NSD al anfitrión, pero su WebSocket devolvía `Connection refused` mientras el tercer emulador duplicado seguía activo. Con la Wi-Fi del duplicado aislada temporalmente se completó el duelo. Restauré esa Wi-Fi al terminar.
+- Pendiente: alta y partidas a través de la pantalla Amigos con dos sesiones de Google reales. La segunda sesión requiere inicio de sesión y Firebase rechazó la creación de una cuenta temporal (`ADMIN_ONLY_OPERATION`). Queda también la prueba Local entre dispositivos físicos.
+
+Se actualizaron la bitácora, el progreso y el diario. La prueba Android temporal se retiró del árbol tras compilarla y se conservaron el código de diagnóstico y los registros en la carpeta de pruebas local.
+
+
+## 11/12/2026 — Rediseño del cofre de madera
+
+`ProgressionScreen.kt` dibuja el marco ornamentado, la cinta, el foco, el pedestal y los nuevos detalles de madera y latón. El indicador de cinco cartas ocupa el mismo espacio que los premios al abrir. El botón conserva el precio del servidor y los estados de carga y error.
+
+APK debug compilada e instalada en el emulador habitual. El cofre cerrado y el precio de 150 monedas se revisaron en la app. Pasaron 4 pruebas instrumentadas de progresión en el emulador de diagnóstico, entre ellas la apertura que revela cinco copias simuladas.
+
+
+## 11/12/2026 — Cofre sin cinta
+
+Se retiró la cinta «Cofre de madera · Nivel 1» de ProgressionScreen.kt por indicación de la usuaria. La APK debug compiló y se instaló en el emulador.
+
+
+## 11/12/2026 — Apertura del cofre y cantidad de cartas
+
+`ProgressionScreen.kt` sincroniza el movimiento de la tapa con la entrada escalonada de los premios y actualiza la animación desde el dibujo del cofre y las capas de las cartas. El indicador «×5 cartas» se desplazó debajo de Abrir. `ProgressionUiTest.kt` verifica esa posición y la aparición de cinco recompensas simuladas. APK debug compilada e instalada en el emulador habitual, donde se revisó el contador. Pasaron 4 pruebas instrumentadas.
+
+
+## 11/12/2026 — Modo 1 jugador, resultado y dibujo de torres
+
+`HomeScreen.kt`, `MatchmakingScreen.kt` y `FortRushApp.kt` muestran «Modo 1 jugador» y «Enemigo bot». `BattleArenaScreen.kt` separa la vida de cada castillo en el resultado. También dibuja las torres fuera de la capa estática limitada a 720 px, recorta los márgenes transparentes de los sprites de equipo, conserva su proporción con una altura común y centra cada imagen visible sobre su hueco. El orden de abajo a arriba en profundidad se calcula tras orientar el mapa, para que las torres de la parte inferior se pinten delante.
+
+APK debug compilada e instalada en el emulador. Pasaron 9 pruebas instrumentadas, incluidas las dos orientaciones, los tres resultados y la regresión del aviso de reconexión. En una partida contra el bot se confirmó el HUD y el resultado por rendición: «Derrota», «Tu castillo: 144» y «Castillo enemigo: 200».
+
+
+## 11/12/2026 — Modo solitario
+
+La usuaria pidió renombrar «Modo 1 jugador» a «Modo solitario». Se actualizaron el botón de Inicio, la preparación de partida, la etiqueta del HUD y las referencias de las pruebas de interfaz.
+
+
+## 11/12/2026 — Bases de torres y cofres offline
+
+- `BattleArenaScreen.kt` ancla las imágenes por la base al centro del hueco y sube 8 dp las ilustraciones de las cartas de torre. Se revisaron las cuatro clases en las dos orientaciones del mapa.
+- `OfflineChestStore.kt` conserva atómicamente por cuenta el perfil confirmado, las aperturas preparadas y la cola de compras pendientes. `FortRushApp.kt` permite abrir sin esperar la red, descuenta el coste local y reenvía las compras con su identificador original al recuperar Internet. `NicknameRepository.kt` obtiene las aperturas preparadas y transforma el error de Firebase al obtener el token en un aviso legible. `ProgressionScreen.kt` indica la preparación inicial cuando aún no hay datos guardados.
+- `profile-api.mjs` emite las aperturas mediante una transacción de Firestore y confirma sus cartas y coste en la operación idempotente existente. La API valida el saldo confirmado. Una compra rechazada por saldo cambiado desde otro equipo revierte las copias provisionales.
+- Pruebas superadas: 6 del servidor, 9 instrumentadas de regresión, 1 vista de torres desde ambos jugadores y 1 prueba de interfaz con Wi-Fi y datos apagados. Las pruebas verifican persistencia tras recrear el almacén, cinco cartas, descuento de 150 y reintentos sin duplicados. Se conservaron `OfflineChestTest.kt` y `OfflineChestUiTest.kt`. La vista temporal de torres se retiró tras compilarla.
+- La APK debug compiló y se instaló. Worker publicado en la versión `01ecac37-1613-42e6-ac34-eecc962a7aeb`, con restauración previa guardada.
+- Pendiente: sincronización real desde el emulador habitual, donde falló la resolución DNS. Las pruebas del servidor emplearon Firestore simulado y la apertura de interfaz sin red empleó datos preparados de prueba. La cuenta real no llegó a gastar monedas en esta comprobación.
+
+
+## 11/12/2026 — Verificación real de cofres y animación repetida
+
+- Se resolvió el fallo de la Wi-Fi virtual reiniciando la red compartida de los emuladores y usando el DNS del router en el arranque. Se verificaron resolución y alcance de Google y del Worker. Se conservaron los datos de la cuenta.
+- `FortRushApp.kt` incrementa `chestOpeningId` en cada compra y observa los cambios de conectividad para sincronizar al recuperar Internet. `ProgressionScreen.kt` utiliza `Animatable` y reinicia la transición con el identificador de apertura. `ProgressionUiTest.kt` comprueba dos aperturas seguidas con cinco cartas idénticas.
+- Compilación debug superada. Siete pruebas instrumentadas superadas en la revisión de la animación y del almacén offline.
+- Prueba real 1: cuenta del emulador, 150 monedas, Wi-Fi y datos apagados, cinco cartas visibles y compra persistida. Se reinició la app y se restauró la conexión. El servidor confirmó el mismo inventario y saldo de 2.000, desde 2.150 iniciales.
+- Prueba real 2: otra apertura offline de 150 monedas con la app abierta. Al recuperar Internet se sincronizó automáticamente, con cinco copias adicionales, saldo final de 1.850 y cero compras pendientes. Se comparó cada carta recibida contra el perfil confirmado. No hubo cobros ni copias duplicadas.
+- Queda resuelta la comprobación de cuenta real pendiente de la tarea de cofres offline. Evidencias locales guardadas en `cofres-dns-y-reapertura-2026-12-11`, con registros de las dos pruebas y perfiles antes, pendientes y sincronizados. Esos datos de cuenta se conservan fuera del repositorio.
+
+
+## 12/12/2026 — Preparación de la entrega en main
+
+La usuaria solicitó guardar y subir a main todos los cambios actuales del juego para comenzar la comprobación de funcionamiento. Se prepararon el código Android y del Worker, los recursos, las pruebas y la documentación acumulados. Se conservó un punto de restauración con el historial Git, un parche y una copia de los archivos preparados. Las copias de trabajo, los datos de las cuentas, los APK y la selección local del emulador se mantienen fuera del commit. Se añadieron exclusiones para staging y el estado del gestor de dispositivos.
+
+Comprobaciones previas superadas: compilación debug, 28 pruebas JVM de Android, 75 pruebas del Worker y 6 del motor LAN. Las aperturas offline con la cuenta real y su sincronización ya estaban verificadas en la entrada del 11/12.
+
+La validación de entrega sigue incluyendo partidas completas en dos móviles físicos, pruebas de Amigos desde dos cuentas reales, cancelación y reconexión en Local y Online. Estos casos permanecen identificados en el progreso y en los registros de pruebas.

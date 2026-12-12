@@ -7,6 +7,8 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.TheIza.fortrush.BuildConfig
+import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -24,6 +26,12 @@ sealed interface MatchmakingEvent {
         val state: MatchGameSnapshot
     ) : MatchmakingEvent
     data class GameState(val state: MatchGameSnapshot, val economy: MatchEconomySnapshot) : MatchmakingEvent
+    data class Resumed(
+        val match: Started,
+        val playerNumber: Int,
+        val opponentNickname: String
+    ) : MatchmakingEvent
+    data class ResumeRejected(val code: String) : MatchmakingEvent
     data class TroopsDeployed(
         val actionId: String,
         val ownerPlayerNumber: Int,
@@ -53,12 +61,16 @@ sealed interface MatchmakingEvent {
 
 enum class MatchTowerCard(val wireId: String, val cost: Int, val displayName: String) {
     ARROW_TOWER("arrow_tower", 100, "Torre de flechas"),
-    CANNON_TOWER("cannon_tower", 130, "Torre de cañón")
+    CANNON_TOWER("cannon_tower", 130, "Torre de cañón"),
+    FROST_TOWER("frost_tower", 105, "Torre de escarcha"),
+    BALLISTA_TOWER("ballista_tower", 135, "Balista")
 }
 
 enum class MatchTroopCard(val wireId: String, val cost: Int, val displayName: String, val imageResourceName: String) {
     ESPADACHIN("espadachin", 45, "Espadachín", "carta_espadachines"),
-    ESCUDERO("escudero", 55, "Escudero", "carta_escuderos")
+    ESCUDERO("escudero", 55, "Escudero", "carta_escuderos"),
+    ARIETE("ariete", 75, "Ariete", "carta_ariete"),
+    EXPLORADORES("exploradores", 40, "Exploradores", "carta_exploradores")
 }
 
 data class MatchIncomeBand(val fromElapsedMs: Long, val untilElapsedMs: Long, val coinsPerSecond: Int)
@@ -71,7 +83,9 @@ data class MatchBalanceConfig(
     val incomeBands: List<MatchIncomeBand>,
     val towerCosts: Map<String, Int>,
     val troopCosts: Map<String, Int> = emptyMap(),
-    val towerRangeFractions: Map<String, Float> = emptyMap()
+    val towerRangeFractions: Map<String, Float> = emptyMap(),
+    val wallHealth: Float = 500f,
+    val castleHealth: Float = 400f
 ) {
     fun towerCost(card: MatchTowerCard): Int = towerCosts[card.wireId] ?: card.cost
     fun troopCost(card: MatchTroopCard): Int = troopCosts[card.wireId] ?: card.cost
@@ -134,16 +148,16 @@ internal fun JSONObject.matchBalanceConfig(): MatchBalanceConfig? {
         if (from < 0L || until <= from || rate < 0) null else MatchIncomeBand(from, until, rate)
     }
     val towers = config.optJSONObject("cards")?.optJSONObject("towers") ?: return null
-    val towerCosts = listOf(MatchTowerCard.ARROW_TOWER, MatchTowerCard.CANNON_TOWER).associate { card ->
+    val towerCosts = MatchTowerCard.entries.filter { it in listOf(MatchTowerCard.ARROW_TOWER, MatchTowerCard.CANNON_TOWER) || towers.has(it.wireId) }.associate { card ->
         val cost = towers.optJSONObject(card.wireId)?.optInt("cost", -1) ?: -1
         card.wireId to cost
     }
-    val towerRanges = listOf(MatchTowerCard.ARROW_TOWER, MatchTowerCard.CANNON_TOWER).associate { card ->
+    val towerRanges = MatchTowerCard.entries.filter { it in listOf(MatchTowerCard.ARROW_TOWER, MatchTowerCard.CANNON_TOWER) || towers.has(it.wireId) }.associate { card ->
         val range = towers.optJSONObject(card.wireId)?.optDouble("rangeAsBoardWidth", Double.NaN)?.toFloat() ?: Float.NaN
         card.wireId to range
     }
     val troops = config.optJSONObject("cards")?.optJSONObject("troops") ?: return null
-    val troopCosts = MatchTroopCard.entries.associate { card ->
+    val troopCosts = MatchTroopCard.entries.filter { it in listOf(MatchTroopCard.ESPADACHIN, MatchTroopCard.ESCUDERO) || troops.has(it.wireId) }.associate { card ->
         card.wireId to (troops.optJSONObject(card.wireId)?.optInt("cost", -1) ?: -1)
     }
     val bandsAreContiguous = bands.zipWithNext().all { (left, right) -> left.untilElapsedMs == right.fromElapsedMs }
@@ -151,7 +165,14 @@ internal fun JSONObject.matchBalanceConfig(): MatchBalanceConfig? {
         bands.size != rawBands.length() || bands.isEmpty() || bands.first().fromElapsedMs != 0L ||
         bands.last().untilElapsedMs != matchDurationMs || !bandsAreContiguous || towerCosts.values.any { it <= 0 } ||
         troopCosts.values.any { it <= 0 } || towerRanges.values.any { !it.isFinite() || it <= 0f }) return null
-    return MatchBalanceConfig(version, matchDurationMs, startingCoins, maximumCoins, bands, towerCosts, troopCosts, towerRanges)
+    val structures = config.optJSONObject("structures")
+    val wallHealth = structures?.optDouble("wallHealth", Double.NaN)?.toFloat() ?: 500f
+    val castleHealth = structures?.optDouble("castleHealth", Double.NaN)?.toFloat() ?: 400f
+    if (!wallHealth.isFinite() || wallHealth <= 0f || !castleHealth.isFinite() || castleHealth <= 0f) return null
+    return MatchBalanceConfig(
+        version, matchDurationMs, startingCoins, maximumCoins, bands, towerCosts, troopCosts, towerRanges,
+        wallHealth = wallHealth, castleHealth = castleHealth
+    )
 }
 
 internal fun JSONObject.economySnapshot(balance: MatchBalanceConfig? = null): MatchEconomySnapshot? {
@@ -184,7 +205,8 @@ data class MatchGameTroop(
     val point: MatchPoint,
     val health: Float,
     val maxHealth: Float,
-    val pathDistance: Float? = null
+    val pathDistance: Float? = null,
+    val lastAttackAtElapsedMs: Long? = null
 )
 data class MatchGameTower(val slotId: String, val ownerPlayerNumber: Int, val card: String)
 data class MatchGameProjectile(
@@ -281,7 +303,8 @@ internal fun JSONObject.gameSnapshot(): MatchGameSnapshot? {
         val maxHealth = item.optDouble("maxHealth", Double.NaN).toFloat()
         if (owner !in 1..2 || !health.isFinite() || !maxHealth.isFinite() || maxHealth <= 0f) return@mapNotNull null
         MatchGameTroop(item.optString("id"), owner, item.optString("card"), point, health, maxHealth,
-            item.optDouble("pathDistance", Double.NaN).toFloat().takeIf { it.isFinite() })
+            item.optDouble("pathDistance", Double.NaN).toFloat().takeIf { it.isFinite() },
+            item.optLong("lastAttackAtElapsedMs", -1L).takeIf { it >= 0L })
     }
     val towers = optJSONArray("towers") ?: return null
     val parsedTowers = (0 until towers.length()).mapNotNull { index ->
@@ -529,17 +552,25 @@ class MatchmakingConnection internal constructor(private val socket: WebSocket) 
 
 class MatchmakingRepository {
     private val client = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(5, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    fun connect(onEvent: (MatchmakingEvent) -> Unit, onConnected: (MatchmakingConnection) -> Unit) {
+    fun connect(
+        deck: List<String>,
+        onEvent: (MatchmakingEvent) -> Unit,
+        onConnected: (MatchmakingConnection) -> Unit,
+        resumeMatchId: String? = null,
+        targetUid: String? = null
+    ) {
         val user = FirebaseAuth.getInstance().currentUser
         if (user == null) {
             onEvent(MatchmakingEvent.Failure("Inicia sesión para buscar partida."))
             return
         }
-        user.getIdToken(false).addOnSuccessListener { result ->
+        // Refresh before opening the long-lived socket so a cached Firebase token
+        // cannot expire while Cloudflare is authenticating the connection.
+        user.getIdToken(resumeMatchId == null).addOnSuccessListener { result ->
             val token = result.token
             if (token.isNullOrBlank()) {
                 onEvent(MatchmakingEvent.Failure("No se pudo validar tu sesión."))
@@ -552,27 +583,49 @@ class MatchmakingRepository {
             val request = Request.Builder().url(url).build()
             client.newWebSocket(request, object : WebSocketListener() {
                 private var authenticated = false
-                private var connectionProvided = false
                 private var matchmakingConnection: MatchmakingConnection? = null
-                private var pendingMap: MatchMap? = null
-                private var gameStartReceived = false
                 private var activeBalance: MatchBalanceConfig? = null
                 private var failureAlreadyReported = false
+                private var lastPresenceAt: Long? = null
+
+                private fun sendPresence(socket: WebSocket) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (lastPresenceAt?.let { now - it < 5_000L } == true) return
+                    lastPresenceAt = now
+                    socket.send("{\"type\":\"match.presence\"}")
+                }
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     matchmakingConnection = MatchmakingConnection(webSocket)
-                    webSocket.send(JSONObject().put("type", "auth").put("token", token).toString())
+                    webSocket.send(JSONObject().put("type", "auth").put("token", token)
+                        .put("resumeMatchId", resumeMatchId).put("tracksPresence", true).toString())
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val json = runCatching { JSONObject(text) }.getOrNull() ?: return
                     when (json.optString("type")) {
                         "heartbeat" -> webSocket.send(JSONObject().put("type", "heartbeat.ack").toString())
                         "auth.ok" -> if (!authenticated) {
-                            authenticated = true
-                            webSocket.send(JSONObject().put("type", "queue.join").put("requestId", UUID.randomUUID().toString()).toString())
-                            if (!connectionProvided) {
-                                connectionProvided = true
-                                matchmakingConnection?.let(onConnected)
+                            if (resumeMatchId != null) {
+                                failureAlreadyReported = true
+                                onEvent(MatchmakingEvent.ResumeRejected("MATCH_NOT_AVAILABLE"))
+                                webSocket.close(1000, "Resume unsupported")
+                                return
                             }
+                            if (json.optInt("onlineProtocol") != 1 || !json.optBoolean("supportsResume")) {
+                                failureAlreadyReported = true
+                                onEvent(MatchmakingEvent.Failure("El servidor online necesita actualizarse a esta versión de FortRush."))
+                                webSocket.close(1000, "Incompatible online protocol")
+                                return
+                            }
+                            if (targetUid != null && !json.optBoolean("supportsFriends")) {
+                                failureAlreadyReported = true
+                                onEvent(MatchmakingEvent.Failure("El servidor online todavía no admite duelos con amigos."))
+                                webSocket.close(1000, "Friends unsupported")
+                                return
+                            }
+                            authenticated = true
+                            matchmakingConnection?.let(onConnected)
+                            webSocket.send(JSONObject().put("type", "queue.join").put("targetUid", targetUid)
+                                .put("requestId", UUID.randomUUID().toString()).put("deck", JSONArray(deck)).toString())
                         }
                         "queue.waiting" -> {
                             onEvent(MatchmakingEvent.Waiting(json.optInt("position", 1)))
@@ -582,12 +635,13 @@ class MatchmakingRepository {
                             val map = json.optJSONObject("map")?.let(::parseMap)
                             if (map == null) onEvent(MatchmakingEvent.Failure("El servidor envió un mapa no válido."))
                             else {
-                                pendingMap = map
                                 onEvent(MatchmakingEvent.Found(json.optString("matchId"), json.optString("opponentNickname"), json.optInt("playerNumber"), map))
                             }
                         }
                         "match.countdown" -> onEvent(MatchmakingEvent.Countdown(json.optInt("seconds")))
-                        "game_start" -> {
+                        "game_start", "match.resumed" -> {
+                            val resuming = json.optString("type") == "match.resumed"
+                            if (resuming != (resumeMatchId != null)) return
                             val map = json.optJSONObject("map")?.let(::parseMap)
                             val balance = json.matchBalanceConfig()
                             val economy = json.economySnapshot(balance)
@@ -596,32 +650,42 @@ class MatchmakingRepository {
                             else if (balance == null) onEvent(MatchmakingEvent.Failure("El servidor no envió la versión de balance de esta partida."))
                             else if (economy == null) onEvent(MatchmakingEvent.Failure("El servidor inició la partida sin datos de economía válidos."))
                             else if (state == null) onEvent(MatchmakingEvent.Failure("El servidor inició la partida sin el estado de combate."))
+                            else if (json.optJSONArray("deck")?.matchDeck() != deck) {
+                                onEvent(MatchmakingEvent.Failure("El servidor no confirmó tu mazo para esta partida."))
+                            }
                             else {
                                 activeBalance = balance
-                                gameStartReceived = true
-                                pendingMap = map
-                                onEvent(MatchmakingEvent.Started(json.optString("matchId"), map, economy, state))
+                                val receivedMatchId = json.optString("matchId")
+                                val start = MatchmakingEvent.Started(receivedMatchId, map, economy, state)
+                                if (resuming) {
+                                    val player = json.optInt("playerNumber")
+                                    if (receivedMatchId != resumeMatchId || player !in 1..2) {
+                                        onEvent(MatchmakingEvent.ResumeRejected("MATCH_NOT_AVAILABLE"))
+                                        webSocket.close(1000, "Invalid resumed match")
+                                        return
+                                    }
+                                    if (state.result == null) {
+                                        sendPresence(webSocket)
+                                        matchmakingConnection?.let(onConnected)
+                                    }
+                                    onEvent(MatchmakingEvent.Resumed(start, player, json.optString("opponentNickname")))
+                                } else {
+                                    sendPresence(webSocket)
+                                    onEvent(start)
+                                }
                             }
                         }
-                        "match.started" -> if (!gameStartReceived) {
-                            val map = pendingMap
-                            if (map == null) onEvent(MatchmakingEvent.Failure("El servidor inició la partida sin un mapa cargado."))
-                            else {
-                                val now = System.currentTimeMillis()
-                                onEvent(MatchmakingEvent.Started(
-                                    json.optString("matchId"),
-                                    map,
-                                    MatchEconomySnapshot(150, 5, now, now, 0),
-                                    MatchGameSnapshot(0, "IN_MATCH", 0, 240_000,
-                                        MatchPlayerVitals(500f, 400f), MatchPlayerVitals(500f, 400f),
-                                        emptyList(), emptyList(), emptyList(), null, json.optInt("playerNumber", 1))
-                                ))
-                            }
+                        "match.resume_rejected" -> {
+                            failureAlreadyReported = true
+                            onEvent(MatchmakingEvent.ResumeRejected(json.optString("code")))
                         }
                         "match.state" -> {
                             val state = json.optJSONObject("state")?.gameSnapshot()
                             val economy = json.economySnapshot(activeBalance)
-                            if (state != null && economy != null) onEvent(MatchmakingEvent.GameState(state, economy))
+                            if (state != null && economy != null) {
+                                if (state.result == null) sendPresence(webSocket)
+                                onEvent(MatchmakingEvent.GameState(state, economy))
+                            }
                         }
                         "match.result" -> json.resultEvent()?.let { onEvent(MatchmakingEvent.MatchResult(it)) }
                         "troops_deployed" -> {
@@ -681,11 +745,27 @@ class MatchmakingRepository {
                         ?: t.cause?.message?.takeIf { it.isNotBlank() }
                         ?: t.cause?.javaClass?.simpleName
                         ?: t.javaClass.simpleName
-                    onEvent(MatchmakingEvent.Failure("No se pudo abrir la conexión con el servidor ($detail). Reintenta."))
+                    val message = if (detail.equals("closed", ignoreCase = true) ||
+                        detail.equals("EOFException", ignoreCase = true) ||
+                        detail.contains("unexpected end", ignoreCase = true)) {
+                        "El servidor cerró la conexión antes de autenticar la sesión. Reintenta."
+                    } else {
+                        "No se pudo abrir la conexión con el servidor ($detail). Reintenta."
+                    }
+                    onEvent(MatchmakingEvent.Failure(message))
                 }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    if (code in 1000..1014 && code !in setOf(1004, 1005, 1006)) {
+                        webSocket.close(code, null)
+                    }
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     matchmakingConnection?.notifySocketClosed()
-                    if (!failureAlreadyReported && code != 1000) {
+                    if (!failureAlreadyReported && reason == "Connection replaced") {
+                        failureAlreadyReported = true
+                        onEvent(MatchmakingEvent.ResumeRejected("CONNECTION_REPLACED"))
+                    } else if (!failureAlreadyReported && code != 1000) {
                         failureAlreadyReported = true
                         onEvent(MatchmakingEvent.Failure("El servidor cerró la conexión de emparejamiento ($code). Reintenta."))
                     }

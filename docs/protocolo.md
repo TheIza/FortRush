@@ -2,14 +2,21 @@
 
 Este documento describe los mensajes de emparejamiento, economía y combate del protocolo actual. El Worker es la autoridad: valida las acciones, simula la partida y decide el resultado.
 
+## Entrada al modo online
+
+En Inicio, activar «Online» y pulsar «Jugar» abre el WebSocket de Cloudflare. El Worker autentica cada conexión con Firebase y anuncia `onlineProtocol: 1` en `auth.ok`. Android envía `queue.join` con `requestId` y el `deck` de cuatro cartas guardado en el dispositivo. Si el servidor anuncia una versión anterior, Android pide actualizar el Worker.
+
+El Worker admite un solo combate activo. Valida cuatro cartas distintas del catálogo, con al menos una tropa y una torre, y fija un mazo por cuenta al emparejar. Los clientes anteriores que omiten `deck` conservan el mazo inicial. Las acciones de construcción o despliegue fuera del mazo se rechazan con `CARD_NOT_IN_DECK`.
+
 ## Evento `game_start`
 
-Cuando termina la cuenta atrás, el servidor envía a cada jugador el mismo evento:
+Cuando termina la cuenta atrás, el servidor envía el mismo mapa y balance a ambos jugadores. La mano y la vista de estado corresponden al destinatario:
 
 ```json
 {
   "type": "game_start",
   "matchId": "id-de-partida",
+  "deck": ["ariete", "exploradores", "frost_tower", "ballista_tower"],
   "map": {
     "seed": "semilla-generada-por-el-servidor",
     "width": 1000,
@@ -26,7 +33,7 @@ Cuando termina la cuenta atrás, el servidor envía a cada jugador el mismo even
     "castlePositions": { "player1": { "x": 500, "y": 1677.6 }, "player2": { "x": 500, "y": 122.4 } }
   },
   "balance": {
-    "version": "fort-rush-2026-11-24.1",
+    "version": "fort-rush-2026-12-01.1",
     "match": { "durationMs": 240000, "suddenDeathDurationMs": 3000, "maxLivingTroopsPerPlayer": 20 },
     "economy": {
       "startingCoins": 150,
@@ -38,7 +45,7 @@ Cuando termina la cuenta atrás, el servidor envía a cada jugador el mismo even
       "wallBreakReward": { "attacker": 50, "defender": 30 }
     },
     "cards": { "troops": {}, "towers": {} },
-    "structures": { "wallHealth": 500, "castleHealth": 400 }
+    "structures": { "wallHealth": 250, "castleHealth": 200 }
   },
   "economy": {
     "startingCoins": 150,
@@ -49,15 +56,15 @@ Cuando termina la cuenta atrás, el servidor envía a cada jugador el mismo even
     "coinsSpent": 0,
     "coins": 150,
     "maximumCoins": 1000,
-    "balanceVersion": "fort-rush-2026-11-24.1"
+    "balanceVersion": "fort-rush-2026-12-01.1"
   },
   "state": {
     "sequence": 0,
     "phase": "IN_MATCH",
     "elapsedMatchMs": 0,
     "remainingMs": 240000,
-    "player1": { "wallHealth": 500, "castleHealth": 400 },
-    "player2": { "wallHealth": 500, "castleHealth": 400 },
+    "player1": { "wallHealth": 250, "castleHealth": 200 },
+    "player2": { "wallHealth": 250, "castleHealth": 200 },
     "troops": [], "towers": [], "projectiles": [], "result": null,
     "viewerPlayerNumber": 1
   }
@@ -97,7 +104,7 @@ Las fases principales son `IN_MATCH`, `SUDDEN_DEATH` y `FINISHED`. `remainingMs`
 - `path.points`: puntos del camino en coordenadas lógicas.
 - `path.cumLen` y `path.totalLength`: distancias acumuladas y longitud total del recorrido.
 - `path.width`: ancho lógico del camino.
-- `slots`: huecos de construcción vacíos, siete por jugador por defecto. Se dibujan todos del mismo tamaño.
+- `slots`: huecos de construcción vacíos, cuatro o cinco por jugador según la semilla. Se dibujan todos del mismo tamaño.
 - `wallGates`, `castlePositions`: ubicación lógica de las puertas de muro y castillos.
 - `meta`: métricas del generador, como arquetipo, puntuación y alcance geométrico.
 
@@ -179,4 +186,33 @@ Rendición:
 { "type": "match.surrender", "actionId": "uuid-de-la-accion" }
 ```
 
-La acción se limita al juego normal. El Worker termina la partida y comunica el resultado a los dos jugadores mediante `match.state` y `match.result`. La pantalla final muestra victoria, derrota o empate y las monedas de perfil concedidas. La persistencia de resultado/recompensa es transaccional e idempotente; la reconexión ante una interrupción sigue pendiente.
+La acción se limita al juego normal. El Worker termina la partida y comunica el resultado a los dos jugadores mediante `match.state` y `match.result`. La pantalla final muestra victoria, derrota, empate o cancelación. La persistencia de resultado y recompensa es transaccional e idempotente.
+
+## Reconexión durante una partida online
+
+- Al detectar el cierre de una conexión, el Worker da 30 segundos a ese jugador y sigue simulando el combate. Los clientes actuales envían `match.presence` cada cinco segundos mientras reciben estado. Si no llega presencia durante 12 segundos, el Worker marca la conexión como perdida aunque el transporte siga abierto.
+- Mientras la sesión de la app esté activa, Android bloquea las acciones, descarta las que tenía pendientes de confirmación y abre un WebSocket nuevo. Envía `auth` con el token Firebase y `resumeMatchId`. El Worker comprueba que la cuenta pertenece a esa partida y sustituye su conexión anterior. Devuelve `match.resumed` con posición del jugador, rival, mapa, mazo, economía y estado actual.
+- Si expira un plazo con el rival conectado, se registra victoria del rival con `DISCONNECT_TIMEOUT`. Si ambos están fuera al vencer el primer plazo, el que aún está a tiempo puede volver y gana al regresar. Si ambos agotan su plazo, se cancela con `BOTH_DISCONNECTED`, sin estadísticas ni monedas. Si el combate concluye primero, el resultado del combate prevalece.
+- Una reanudación fuera de plazo recibe el resultado definitivo si existe. Mientras siga pendiente recibe `RESULT_PENDING`. El Worker guarda los ocho últimos resultados para recuperarlos aunque ya haya empezado otra partida. `MATCH_NOT_AVAILABLE` se usa para una partida no disponible o ajena.
+
+## Progresión del perfil
+
+`GET /api/profile/me` incluye el objeto `progression` con saldo, copias, niveles, precio del cofre, calendario UTC y `upgradeCosts` en orden por nivel actual. `POST /api/profile/progression` recibe `action` (`daily`, `chest` o `upgrade`) y un `requestId`. Las mejoras envían también `card` y `expectedCopies`, el coste visible al confirmar. El Worker calcula el coste con el nivel guardado y rechaza una confirmación obsoleta. Devuelve el progreso confirmado, las copias obtenidas o las monedas reclamadas. El cliente conserva el identificador de una operación hasta recibir una respuesta válida. El Worker registra el recibo junto con el saldo y el inventario en una sola transacción.
+
+Online lee los niveles de Firestore al emparejar. `queue.join` conserva el mazo y la identidad autenticada. Los niveles enviados por el cliente se ignoran. LAN usa el protocolo 5 con `cardLevels` en la reserva. El anfitrión acepta solo niveles enteros entre 1 y 5 para cartas del mazo y mantiene el estado del combate. Las operaciones de perfil quedan fuera del transporte LAN.
+
+
+## Amigos y duelos directos
+
+- `GET /api/profile/friends` devuelve `{ code, friends: [{ id, nickname }] }`. El código compartible tiene diez caracteres hexadecimales. Se asigna al primer acceso al directorio con una transacción de Firestore que reserva el código. `POST /api/profile/friends` acepta `{ code }` y devuelve `{ friend: { id, nickname } }`. La amistad se escribe en ambas cuentas mediante una sola transacción. Repetir el alta no duplica el registro. Las peticiones necesitan un token de Firebase.
+- En Online, `auth.ok` anuncia `supportsFriends: true`. El duelo usa `queue.join` con `targetUid`. El Worker comprueba la amistad desde la identidad autenticada y empareja únicamente dos objetivos recíprocos. Las entradas sin objetivo se emparejan entre ellas. Se conserva el objetivo si se reencola a un jugador.
+- En Local, cada dispositivo puede usar su directorio guardado. Android anuncia una etiqueta simétrica de pareja como atributo NSD `pair`, la envía como `friendPair` en la reserva y contrasta el identificador de cuenta del otro lado. El duelo LAN usa el mismo handshake de reserva y confirmación; conserva el protocolo 5 y los campos de amistad son opcionales para la búsqueda general. El dispositivo host mantiene la autoridad de la partida. El emparejamiento LAN funciona con la lista ya sincronizada y una red compartida.
+
+
+## Cofres sin conexión · 11/12/2026
+
+GET /api/profile/offline-chests, autenticado, devuelve tickets con requestId y loot. El servidor genera y guarda los resultados mediante una transacción en Usuarios.cofresOffline. Preparar aperturas no cobra monedas. Se preparan al menos ocho y hasta 128 según el saldo disponible. Android conserva esos datos junto con el perfil confirmado y las compras pendientes por UID en un único registro persistente.
+
+Al abrir, el cliente comprueba el saldo guardado, pone la compra en la cola y presenta las cinco cartas. Al recuperar Internet envía POST /api/profile/progression con action chest y el requestId preparado. El servidor utiliza sus propias cartas guardadas, valida el saldo y confirma el cobro y el recibo en una transacción. Repetir el identificador devuelve el recibo existente. La confirmación elimina la compra pendiente y vuelve a aplicar el resto sobre el perfil confirmado.
+
+El servidor conserva la autoridad sobre saldos y copias. Una compra que entra en conflicto con saldo gastado desde otro equipo se revierte localmente tras obtener el perfil confirmado. La primera preparación y la reposición de aperturas requieren Internet. Las reglas de Firestore se conservan.

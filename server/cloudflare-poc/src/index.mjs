@@ -1,16 +1,20 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { handleProfileApi, loadMatchNicknames, ProfileApiError, settleMatchProfiles } from "./profile-api.mjs";
+import { handleProfileApi, hasFriend, loadMatchProfiles, ProfileApiError, settleMatchProfiles } from "./profile-api.mjs";
 import { getNicknamePolicyMessage } from "../../src/nickname-policy.mjs";
 import { createSharedMap } from "./shared-map.mjs";
 import {
   accruePassiveCoins,
   cloneMatchBalance,
+  DEFAULT_MATCH_DECK,
   incomeRateAtElapsedMs,
+  isValidMatchDeck,
+  normalizeCardLevels,
   MATCH_BALANCE
 } from "./match-balance.mjs";
 import {
   advanceCombat,
   createGameSnapshot,
+  finishMatch,
   deployTroops as deployTroopAction,
   initializeCombatState,
   sellTower as sellTowerAction,
@@ -20,9 +24,41 @@ import {
 const FIREBASE_JWKS = createRemoteJWKSet(
   new URL("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")
 );
-export const MATCHMAKING_VERSION = "snapshot-sequence-2026-11-26.1";
+export const MATCHMAKING_VERSION = "online-friends-2026-12-11.1";
+const ONLINE_PROTOCOL = 1;
 const MATCH_STATE_INTERVAL_MS = 250;
+const RECONNECT_WINDOW_MS = 30_000;
+const PRESENCE_TIMEOUT_MS = 12_000;
+const RECENT_RESULTS_KEY = "recentOnlineResults";
+const CANCELLED_FOR_DISCONNECTION = "BOTH_DISCONNECTED";
 const PENDING_MATCH_REWARDS_KEY = "pendingMatchRewards";
+
+function queueEntry({ uid, sequence, deck, targetUid }) {
+  return { uid, sequence, ...(deck === undefined ? {} : { deck }), ...(targetUid ? { targetUid } : {}) };
+}
+
+function selectPair(orderedQueue) {
+  for (const [index, first] of orderedQueue.entries()) {
+    const second = orderedQueue.slice(index + 1).find(candidate => first.targetUid
+      ? candidate.uid === first.targetUid && candidate.targetUid === first.uid
+      : !candidate.targetUid);
+    if (second) return [first, second];
+  }
+  return [];
+}
+
+function advanceOnlineMatch(match, nowMs) {
+  const expired = match.players.filter(player => player.reconnectBy != null && player.reconnectBy <= nowMs);
+  const connected = match.players.find(player => player.reconnectBy == null);
+  const resolved = expired.length === 2 || (expired.length === 1 && connected);
+  const cutoff = resolved ? Math.max(...expired.map(player => player.reconnectBy)) : nowMs;
+  advanceCombat(match, cutoff);
+  if (resolved && match.phase !== "FINISHED") {
+    finishMatch(match, connected?.playerNumber ?? null,
+      connected ? "DISCONNECT_TIMEOUT" : CANCELLED_FOR_DISCONNECTION,
+      Math.max(match.game.lastAdvancedElapsedMs, cutoff - match.startedAtServerMs));
+  }
+}
 
 async function verifyFirebaseIdentity(token, projectId) {
   const { payload } = await jwtVerify(token, FIREBASE_JWKS, {
@@ -219,6 +255,12 @@ export class WebSocketProbe {
     if (payload.type === "queue.join") return this.joinQueue(socket, attachment, payload);
     if (payload.type === "queue.cancel") return this.cancelQueue(socket, attachment, payload);
     if (payload.type === "match.loaded") return this.markLoaded(socket, attachment, payload);
+    if (payload.type === "match.presence") {
+      if (attachment.matchId && attachment.tracksPresence) {
+        socket.serializeAttachment({ ...attachment, lastPresenceAt: Date.now() });
+      }
+      return;
+    }
     if (payload.type === "deploy_troop") return this.deployTroop(socket, attachment, payload);
     if (payload.type === "build_tower") return this.buildTower(socket, attachment, payload);
     if (payload.type === "sell_tower") return this.sellTower(socket, attachment, payload);
@@ -234,6 +276,9 @@ export class WebSocketProbe {
     }
     try {
       const { uid } = await this.verifyIdentity(payload.token, this.env.FIREBASE_PROJECT_ID);
+      if (payload.resumeMatchId !== undefined) {
+        return await this.resumeMatch(socket, { ...attachment, tracksPresence: payload.tracksPresence === true }, uid, payload.resumeMatchId);
+      }
       const duplicate = this.ctx.getWebSockets().some((other) => other !== socket &&
         other.readyState === WebSocket.OPEN && other.deserializeAttachment()?.uid === uid);
       if (duplicate) {
@@ -242,13 +287,78 @@ export class WebSocketProbe {
         socket.close(1008, "Duplicate account");
         return;
       }
-      socket.serializeAttachment({ ...attachment, uid });
+      socket.serializeAttachment({ ...attachment, uid, tracksPresence: payload.tracksPresence === true });
       console.log("matchmaking", { event: "authenticated" });
-      send(socket, "auth.ok");
+      send(socket, "auth.ok", { onlineProtocol: ONLINE_PROTOCOL, supportsResume: true, supportsFriends: true });
     } catch (error) {
       console.error("matchmaking", { event: "authentication-rejected", name: error?.name ?? "Error" });
       send(socket, "error", { code: "AUTH_INVALID", message: "No se pudo validar tu sesión de Firebase." });
       socket.close(1008, "Invalid Firebase token");
+    }
+  }
+
+  async resumeMatch(socket, attachment, uid, matchId, nowMs = Date.now()) {
+    const reject = code => {
+      send(socket, "match.resume_rejected", { code });
+      socket.close(1000, "Resume rejected");
+    };
+    if (typeof matchId !== "string" || matchId.length > 80) return reject("MATCH_NOT_AVAILABLE");
+
+    const current = await this.ctx.storage.get("match");
+    let match = current?.matchId === matchId ? current : null;
+    if (!match) {
+      const recent = await this.ctx.storage.get(RECENT_RESULTS_KEY) ?? [];
+      match = recent.find(entry => entry.matchId === matchId);
+    }
+    const player = match?.players.find(entry => entry.uid === uid);
+    if (!player || !match.game) return reject("MATCH_NOT_AVAILABLE");
+
+    if (match.phase !== "FINISHED") {
+      this.expireUnresponsivePeers(match, nowMs);
+      advanceOnlineMatch(match, nowMs);
+      if (match.phase === "FINISHED") {
+        await this.publishMatchState(match, nowMs);
+      } else {
+        if (player.reconnectBy != null && nowMs >= player.reconnectBy) {
+          await this.ctx.storage.put("match", match);
+          return reject("RESULT_PENDING");
+        }
+        player.reconnectBy = null;
+        // A second socket may replace only this player's socket for this match.
+        for (const other of this.ctx.getWebSockets()) {
+          const previous = other.deserializeAttachment() ?? {};
+          if (other !== socket && previous.uid === uid && previous.matchId === matchId) {
+            other.serializeAttachment({ uid: null, matchId: null, playerNumber: null, superseded: true });
+            other.close(1000, "Connection replaced");
+          }
+        }
+        socket.serializeAttachment({ ...attachment, uid, matchId, playerNumber: player.playerNumber, lastPresenceAt: nowMs });
+        advanceOnlineMatch(match, nowMs);
+        if (match.phase === "FINISHED") await this.publishMatchState(match, nowMs);
+        else await this.ctx.storage.put("match", match);
+      }
+    }
+    const state = createGameSnapshot(match, player.playerNumber, nowMs);
+    if (state.result) state.result = resultForPlayer(match, player);
+    send(socket, "match.resumed", {
+      matchId, state, economy: economySnapshot(match, player, nowMs), map: match.map,
+      balance: match.balance, deck: player.deck ?? DEFAULT_MATCH_DECK,
+      playerNumber: player.playerNumber,
+      opponentNickname: match.players.find(other => other !== player)?.nickname ?? "Jugador"
+    });
+    if (match.phase === "FINISHED") socket.close(1000, "Result delivered");
+  }
+
+  expireUnresponsivePeers(match, nowMs) {
+    for (const socket of this.ctx.getWebSockets()) {
+      const attachment = socket.deserializeAttachment() ?? {};
+      if (attachment.matchId !== match.matchId || !attachment.tracksPresence ||
+        !Number.isFinite(attachment.lastPresenceAt) || nowMs - attachment.lastPresenceAt < PRESENCE_TIMEOUT_MS) continue;
+      const player = match.players.find(entry => entry.uid === attachment.uid);
+      if (!player || player.reconnectBy != null) continue;
+      player.reconnectBy = attachment.lastPresenceAt + PRESENCE_TIMEOUT_MS + RECONNECT_WINDOW_MS;
+      socket.serializeAttachment({ uid: null, matchId: null, playerNumber: null, superseded: true });
+      if (socket.readyState === WebSocket.OPEN) socket.close(1012, "Presence timeout");
     }
   }
 
@@ -257,10 +367,31 @@ export class WebSocketProbe {
       send(socket, "error", { code: "REQUEST_ID_REQUIRED", message: "Solicitud no válida." });
       return;
     }
+    if (payload.deck !== undefined && !isValidMatchDeck(payload.deck)) {
+      send(socket, "error", { code: "INVALID_DECK", requestId: payload.requestId, message: "El mazo debe tener cuatro cartas distintas, con al menos una tropa y una torre." });
+      return;
+    }
     if (attachment.matchId) {
       send(socket, "error", { code: "ALREADY_MATCHED", requestId: payload.requestId, message: "Ya tienes una partida asignada." });
       return;
     }
+    const targetUid = payload.targetUid;
+    if (targetUid !== undefined) {
+      if (typeof targetUid !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid) || targetUid === attachment.uid) {
+        send(socket, "error", { code: "INVALID_FRIEND_TARGET", message: "Elige un amigo distinto de tu propia cuenta." });
+        return;
+      }
+      try {
+        if (!(await hasFriend(this.env, attachment.uid, targetUid))) {
+          send(socket, "error", { code: "FRIEND_REQUIRED", message: "Esa cuenta no está en tu lista de amigos." });
+          return;
+        }
+      } catch {
+        send(socket, "error", { code: "FRIENDS_UNAVAILABLE", message: "No se pudo verificar tu lista de amigos." });
+        return;
+      }
+    }
+    if (socket.readyState !== WebSocket.OPEN) return;
     const queue = await this.ctx.storage.get("queue") ?? [];
     const existing = queue.find((entry) => entry.uid === attachment.uid);
     if (existing) {
@@ -270,7 +401,7 @@ export class WebSocketProbe {
     }
     const sequence = (await this.ctx.storage.get("queueSequence") ?? 0) + 1;
     await this.ctx.storage.put("queueSequence", sequence);
-    queue.push({ uid: attachment.uid, sequence });
+    queue.push(queueEntry({ uid: attachment.uid, sequence, deck: payload.deck, targetUid }));
     queue.sort((a, b) => a.sequence - b.sequence);
     await this.ctx.storage.put("queue", queue);
     socket.serializeAttachment({ ...attachment, queueSequence: sequence });
@@ -280,10 +411,25 @@ export class WebSocketProbe {
   }
 
   async pairQueue(queue) {
+    const previous = this.pairing ?? Promise.resolve();
+    const pairing = previous.catch(() => {}).then(async () => {
+      const current = await this.ctx.storage.get("queue") ?? queue;
+      if (current.length >= 2) await this.pairCurrentQueue(current);
+    });
+    this.pairing = pairing;
+    try {
+      await pairing;
+    } finally {
+      if (this.pairing === pairing) this.pairing = null;
+    }
+  }
+
+  async pairCurrentQueue(queue) {
     const activeMatch = await this.ctx.storage.get("match");
     if (activeMatch?.phase === "FINISHED" && activeMatch.game?.result) {
       await this.settleFinishedMatch(activeMatch);
       await publishGameState(this.ctx, activeMatch);
+      await this.storeRecentResult(activeMatch);
       await this.clearAlarmPreservingPendingRewards();
       for (const socket of this.ctx.getWebSockets()) {
         const attachment = socket.deserializeAttachment() ?? {};
@@ -314,7 +460,7 @@ export class WebSocketProbe {
           const survivorSocket = liveSockets.get(survivor.uid);
           survivorSocket.serializeAttachment({ ...survivorSocket.deserializeAttachment(), matchId: null,
             playerNumber: null, queueSequence: survivor.sequence });
-          queue = [...queue.filter(entry => entry.uid !== survivor.uid), { uid: survivor.uid, sequence: survivor.sequence }];
+          queue = [...queue.filter(entry => entry.uid !== survivor.uid), queueEntry(survivor)];
           send(survivorSocket, "match.cancelled", { reason: "OPPONENT_DISCONNECTED", requeued: true });
         }
         queue.sort((a, b) => a.sequence - b.sequence);
@@ -332,7 +478,7 @@ export class WebSocketProbe {
       }
     }
     const orderedQueue = [...queue].sort((a, b) => a.sequence - b.sequence);
-    const selected = orderedQueue.slice(0, 2);
+    const selected = selectPair(orderedQueue);
     if (selected.length < 2) return;
     const socketsByUid = new Map(this.ctx.getWebSockets().filter(socket => socket.readyState === WebSocket.OPEN)
       .map((socket) => [socket.deserializeAttachment()?.uid, socket]));
@@ -342,14 +488,29 @@ export class WebSocketProbe {
       const active = orderedQueue.filter((entry) => activeUids.has(entry.uid));
       await this.ctx.storage.put("queue", active);
       this.notifyQueue(active);
-      if (active.length >= 2) await this.pairQueue(active);
+      if (active.length >= 2) await this.pairCurrentQueue(active);
       return;
     }
-    let nicknames = {};
+    let profiles = {};
     try {
-      nicknames = await loadMatchNicknames(this.env, selected.map((entry) => entry.uid));
+      profiles = await loadMatchProfiles(this.env, selected.map((entry) => entry.uid));
     } catch (error) {
-      console.error("matchmaking", { event: "nickname-lookup-failed", name: error?.name ?? "Error" });
+      console.error("matchmaking", { event: "profile-lookup-failed", name: error?.name ?? "Error" });
+      if (this.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+        await this.ctx.storage.put("queue", []);
+        for (const { uid } of orderedQueue) {
+          const socket = socketsByUid.get(uid);
+          if (!socket) continue;
+          socket.serializeAttachment({ ...socket.deserializeAttachment(), queueSequence: null });
+          send(socket, "error", { code: "MATCH_PROFILE_UNAVAILABLE", message: "No se pudieron cargar los niveles de las cartas. Vuelve a buscar partida." });
+        }
+        return;
+      }
+    }
+    const currentQueue = await this.ctx.storage.get("queue") ?? orderedQueue;
+    if (players.some(player => player.socket.readyState !== WebSocket.OPEN ||
+        !currentQueue.some(entry => entry.uid === player.uid && entry.sequence === player.sequence))) {
+      return;
     }
     const mapSeed = crypto.randomUUID();
     const map = createSharedMap(mapSeed);
@@ -358,9 +519,12 @@ export class WebSocketProbe {
       balance: cloneMatchBalance(),
       phase: "LOADING",
       loadingDeadlineMs: Date.now() + 30_000,
-      players: players.map(({ uid, sequence }, index) => ({
+      players: players.map(({ uid, sequence, deck, targetUid }, index) => ({
         uid,
-        nickname: nicknames[uid] ?? "Jugador",
+        ...(targetUid ? { targetUid } : {}),
+        deck: [...(deck ?? DEFAULT_MATCH_DECK)],
+        cardLevels: normalizeCardLevels(profiles[uid]?.cardLevels, deck ?? DEFAULT_MATCH_DECK),
+        nickname: profiles[uid]?.nickname ?? "Jugador",
         sequence,
         playerNumber: index + 1,
         loaded: false,
@@ -381,7 +545,7 @@ export class WebSocketProbe {
       usedFallback: map.meta.usedFallback
     });
     await this.ctx.storage.put("match", match);
-    const waiting = orderedQueue.slice(2);
+    const waiting = currentQueue.filter(entry => !selected.some(player => player.uid === entry.uid));
     await this.ctx.storage.put("queue", waiting);
     await this.scheduleAlarmAt(match.loadingDeadlineMs);
     players.forEach((player, index) => {
@@ -437,6 +601,7 @@ export class WebSocketProbe {
     if (match.phase === "FINISHED" && match.game?.result) await this.settleFinishedMatch(match);
     await publishGameState(this.ctx, match, nowMs);
     if (match.phase !== "FINISHED") return;
+    await this.storeRecentResult(match);
     await this.clearAlarmPreservingPendingRewards();
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() ?? {};
@@ -448,8 +613,19 @@ export class WebSocketProbe {
     if (waiting.length >= 2) await this.pairQueue(waiting);
   }
 
+  async storeRecentResult(match) {
+    const recent = await this.ctx.storage.get(RECENT_RESULTS_KEY) ?? [];
+    await this.ctx.storage.put(RECENT_RESULTS_KEY, [
+      match, ...recent.filter(entry => entry.matchId !== match.matchId)
+    ].slice(0, 8));
+  }
+
   async settleFinishedMatch(match) {
     if (!match?.game?.result || ["SETTLED", "PENDING"].includes(match.rewardSettlement?.status)) return;
+    if (match.game.result.reason === CANCELLED_FOR_DISCONNECTION) {
+      match.rewardSettlement = { status: "SETTLED", awardsByUid: {} };
+      return;
+    }
     const task = matchRewardTask(match);
     let pending = await this.ctx.storage.get(PENDING_MATCH_REWARDS_KEY) ?? [];
     if (!pending.some((entry) => entry.matchId === task.matchId)) {
@@ -496,7 +672,15 @@ export class WebSocketProbe {
     await this.ctx.storage.put(PENDING_MATCH_REWARDS_KEY, unresolved);
     for (const [task, settlement] of completed) {
       const current = await this.ctx.storage.get("match");
-      if (current?.matchId !== task.matchId || current.phase !== "FINISHED") continue;
+      if (current?.matchId !== task.matchId || current.phase !== "FINISHED") {
+        const recent = await this.ctx.storage.get(RECENT_RESULTS_KEY) ?? [];
+        const archived = recent.find(entry => entry.matchId === task.matchId);
+        if (archived) {
+          archived.rewardSettlement = { ...settlement, settledAtServerMs: Date.now() };
+          await this.ctx.storage.put(RECENT_RESULTS_KEY, recent);
+        }
+        continue;
+      }
       current.rewardSettlement = { ...settlement, settledAtServerMs: Date.now() };
       await this.ctx.storage.put("match", current);
       await this.publishMatchState(current);
@@ -537,7 +721,7 @@ export class WebSocketProbe {
         const playerSocket = socketsByUid.get(player.uid);
         if (!playerSocket) continue;
         if (player === requeued) {
-          queue = [...queue.filter((entry) => entry.uid !== player.uid), { uid: player.uid, sequence: player.sequence }]
+          queue = [...queue.filter((entry) => entry.uid !== player.uid), queueEntry(player)]
             .sort((a, b) => a.sequence - b.sequence);
           playerSocket.serializeAttachment({ ...playerSocket.deserializeAttachment(), matchId: null, playerNumber: null, queueSequence: player.sequence });
           send(playerSocket, "match.cancelled", { reason: "LOAD_TIMEOUT", requeued: true });
@@ -553,7 +737,9 @@ export class WebSocketProbe {
       return;
     }
     if (["IN_MATCH", "SUDDEN_DEATH"].includes(match.phase)) {
-      advanceCombat(match, Date.now());
+      const now = Date.now();
+      this.expireUnresponsivePeers(match, now);
+      advanceOnlineMatch(match, now);
       await this.publishMatchState(match);
       if (match.phase !== "FINISHED") await this.scheduleAlarmAt(Date.now() + MATCH_STATE_INTERVAL_MS);
       return;
@@ -573,9 +759,13 @@ export class WebSocketProbe {
       socket.deserializeAttachment()?.matchId === match.matchId).forEach((socket) => {
       const attachment = socket.deserializeAttachment?.() ?? {};
       const player = match.players.find((entry) => entry.uid === attachment.uid);
+      if (attachment.tracksPresence) {
+        socket.serializeAttachment({ ...attachment, lastPresenceAt: match.startedAtServerMs });
+      }
       send(socket, "game_start", {
         matchId: match.matchId,
         map: match.map,
+        deck: player?.deck ?? DEFAULT_MATCH_DECK,
         balance: match.balance ?? cloneMatchBalance(),
         economy: economySnapshot(match, player, match.startedAtServerMs),
         state: createGameSnapshot(match, player?.playerNumber ?? 0, match.startedAtServerMs)
@@ -597,7 +787,11 @@ export class WebSocketProbe {
       send(socket, "action_rejected", { actionId, reason: "INVALID_STATE" });
       return;
     }
-    advanceCombat(match, nowMs);
+    if (player.deck && !player.deck.includes(card)) {
+      send(socket, "action_rejected", { actionId, reason: "CARD_NOT_IN_DECK" });
+      return;
+    }
+    advanceOnlineMatch(match, nowMs);
     const result = deployTroopAction(match, player.playerNumber, card, position, actionId, nowMs);
     if (!result.ok) {
       await this.ctx.storage.put("match", match);
@@ -636,7 +830,7 @@ export class WebSocketProbe {
       return;
     }
     if (match.game) {
-      advanceCombat(match, Date.now());
+      advanceOnlineMatch(match, Date.now());
       await this.ctx.storage.put("match", match);
     }
     if (match.phase !== "IN_MATCH") {
@@ -649,6 +843,11 @@ export class WebSocketProbe {
     // Successful action IDs are stored with the accepted state. A duplicate never spends again.
     if ((player.processedActionIds ?? []).includes(actionId)) return;
 
+    const card = typeof payload.card === "string" ? payload.card : "";
+    if (player.deck && !player.deck.includes(card)) {
+      rejectBuild(socket, actionId, slotId, "CARD_NOT_IN_DECK");
+      return;
+    }
     const slot = match.map?.slots?.find((entry) => entry.id === slotId);
     if (!slot) {
       rejectBuild(socket, actionId, slotId, "UNKNOWN_SLOT");
@@ -663,7 +862,6 @@ export class WebSocketProbe {
       rejectBuild(socket, actionId, slotId, "SLOT_OCCUPIED");
       return;
     }
-    const card = typeof payload.card === "string" ? payload.card : "";
     const balance = match.balance ?? MATCH_BALANCE;
     const towerDefinition = Object.hasOwn(balance.cards.towers, card) ? balance.cards.towers[card] : null;
     if (!towerDefinition) {
@@ -726,7 +924,7 @@ export class WebSocketProbe {
       return;
     }
     const nowMs = Date.now();
-    advanceCombat(match, nowMs);
+    advanceOnlineMatch(match, nowMs);
     const result = sellTowerAction(match, player.playerNumber, slotId, actionId, nowMs);
     if (!result.ok) {
       await this.ctx.storage.put("match", match);
@@ -758,7 +956,7 @@ export class WebSocketProbe {
       return;
     }
     const nowMs = Date.now();
-    advanceCombat(match, nowMs);
+    advanceOnlineMatch(match, nowMs);
     const result = surrenderMatchAction(match, player.playerNumber, nowMs);
     if (!result.ok) {
       await this.ctx.storage.put("match", match);
@@ -772,11 +970,22 @@ export class WebSocketProbe {
 
   async webSocketClose(socket) {
     const attachment = socket.deserializeAttachment() ?? {};
+    if (!attachment.uid || attachment.superseded) return;
     const otherSockets = this.ctx.getWebSockets().filter(candidate => candidate !== socket && candidate.readyState === WebSocket.OPEN);
     if (otherSockets.some(candidate => candidate.deserializeAttachment()?.uid === attachment.uid)) return;
     let queue = await this.ctx.storage.get("queue") ?? [];
     queue = queue.filter(entry => entry.uid !== attachment.uid);
     const match = await this.ctx.storage.get("match");
+    if (match?.matchId === attachment.matchId && ["IN_MATCH", "SUDDEN_DEATH"].includes(match.phase)) {
+      const player = match.players.find(entry => entry.uid === attachment.uid);
+      if (player && player.reconnectBy == null) {
+        const now = Date.now();
+        advanceOnlineMatch(match, now);
+        if (match.phase !== "FINISHED") player.reconnectBy = now + RECONNECT_WINDOW_MS;
+        await this.publishMatchState(match, now);
+      }
+      return;
+    }
     if (match?.matchId === attachment.matchId && ["LOADING", "COUNTDOWN"].includes(match.phase)) {
       const survivor = match.players.find((entry) => entry.uid !== attachment.uid);
       const survivorSocket = otherSockets.find((candidate) => candidate.deserializeAttachment()?.uid === survivor?.uid);
@@ -785,7 +994,7 @@ export class WebSocketProbe {
       if (survivor && survivorSocket) {
         survivorSocket.serializeAttachment({ ...survivorSocket.deserializeAttachment(), matchId: null,
           playerNumber: null, queueSequence: survivor.sequence });
-        queue = [...queue.filter(entry => entry.uid !== survivor.uid), { uid: survivor.uid, sequence: survivor.sequence }]
+        queue = [...queue.filter(entry => entry.uid !== survivor.uid), queueEntry(survivor)]
           .sort((a, b) => a.sequence - b.sequence);
         await this.ctx.storage.put("queue", queue);
         send(survivorSocket, "match.cancelled", { reason: "OPPONENT_DISCONNECTED", requeued: true });

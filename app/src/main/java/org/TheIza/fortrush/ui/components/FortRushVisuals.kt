@@ -1,10 +1,14 @@
 package org.TheIza.fortrush.ui.components
 
 import android.graphics.Typeface
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +22,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,24 +121,57 @@ fun FortRushPageTitle(title: String, subtitle: String, modifier: Modifier = Modi
 @Composable
 fun FortRushAttackButton(onClick: (() -> Unit)?, modifier: Modifier = Modifier) {
     val enabled = onClick != null
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressDepth by animateDpAsState(if (pressed) 4.dp else 0.dp, label = "playButtonDepth")
+    val silhouette = CutCornerShape(12.dp)
+    val rim = CutCornerShape(10.dp)
+
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 64.dp)
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(silhouette)
+            .background(if (enabled) Color(0xFF3C2716) else Color(0xFF33332D))
             .semantics { contentDescription = if (enabled) "Jugar" else "Jugar todavía no disponible; emparejamiento en preparación" }
-            .clickable(enabled = enabled, role = Role.Button, onClick = { onClick?.invoke() }),
-        contentAlignment = Alignment.Center
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = { onClick?.invoke() }
+            )
     ) {
-        Image(painter = painterResource(R.drawable.fr_boton_atacar), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, alpha = if (enabled) 1f else 0.8f)
-        Text(
-            text = if (enabled) "JUGAR" else "PRÓXIMAMENTE",
-            color = if (enabled) Color(0xFF542807) else Color(0xFF725B40),
-            fontFamily = FortRushRoundedFont,
-            fontWeight = FontWeight.Black,
-            fontSize = if (enabled) 23.sp else 16.sp,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(
+            modifier = Modifier.matchParentSize()
+                .padding(start = 1.dp, end = 1.dp, top = pressDepth, bottom = 6.dp - pressDepth)
+                .clip(silhouette)
+                .background(if (enabled) Color(0xFFA9550C) else Color(0xFF6D644F))
+                .padding(2.dp)
+                .clip(rim)
+                .background(
+                    Brush.verticalGradient(
+                        if (enabled) {
+                            listOf(Color(0xFFFFEF91), Color(0xFFFFC73B), Color(0xFFEE9B14))
+                        } else {
+                            listOf(Color(0xFFE0D4A8), Color(0xFFAD9D77))
+                        }
+                    )
+                )
+                .border(1.dp, if (enabled) Color(0xFFFFE6A0) else Color(0xFFDBCCA4), rim),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (enabled) "JUGAR" else "PRÓXIMAMENTE",
+                color = Color(0xFF472608),
+                fontFamily = FortRushRoundedFont,
+                fontWeight = FontWeight.Black,
+                fontSize = if (enabled) 23.sp else 16.sp,
+                letterSpacing = 1.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 import { importPKCS8, SignJWT } from "jose";
+import { MATCH_BALANCE } from "./match-balance.mjs";
 import { getNicknamePolicyMessage, validateNickname } from "../../src/nickname-policy.mjs";
+import { applyProgression, progressionView, readCardProgress } from "./progression.mjs";
 
 const FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -58,7 +60,8 @@ function decodeProfile(document, now = Date.now()) {
     nicknameNormalized: normalized,
     lastNicknameChangeAt: Number.isFinite(changedMillis) ? new Date(changedMillis).toISOString() : null,
     nicknameChangeRemainingMs: availableAt === null ? 0 : Math.max(0, availableAt - now),
-    nicknameChangeAvailableAt: availableAt === null ? null : new Date(availableAt).toISOString()
+    nicknameChangeAvailableAt: availableAt === null ? null : new Date(availableAt).toISOString(),
+    progression: viewProgression(document, now)
   };
 }
 
@@ -281,10 +284,199 @@ function profileFromDocument(document, now) {
   return decodeProfile(document, now);
 }
 
+const FRIEND_CODE = /^[0-9A-F]{10}$/;
+const MAX_FRIENDS = 50;
+
+function friendIds(user) {
+  try {
+    const ids = JSON.parse(readField(user, "amigos") ?? "[]");
+    if (Array.isArray(ids)) return [...new Set(ids.filter(id => typeof id === "string" &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(id)))].slice(0, MAX_FRIENDS);
+  } catch { }
+  return [];
+}
+
+function friendSummary(id, user) {
+  const nick = validateNickname(readField(user, "apodo") ?? "");
+  return { id, nickname: nick.ok ? nick.nickname : "Jugador" };
+}
+
+async function friendsApi(request, env, uid, token, userName) {
+  const transaction = await beginTransaction(env, token);
+  try {
+    const user = (await batchGet(env, token, transaction, [userName])).get(userName);
+    if (!user) throw new ProfileApiError("PROFILE_REQUIRED", 409, "Abre primero tu perfil.");
+    const friends = friendIds(user);
+    if (request.method === "GET") {
+      const names = friends.map(id => docName(env.FIREBASE_PROJECT_ID, "Usuarios", id));
+      const others = names.length ? await batchGet(env, token, transaction, names) : new Map();
+      const list = friends.flatMap((id, index) => {
+        const document = others.get(names[index]);
+        return document ? [friendSummary(id, document)] : [];
+      });
+      let code = readField(user, "codigoAmigo");
+      if (!FRIEND_CODE.test(code ?? "")) {
+        code = crypto.randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase();
+        await commit(env, token, transaction, [
+          updateWrite(userName, { codigoAmigo: code }, { updateTime: user.updateTime }),
+          updateWrite(docName(env.FIREBASE_PROJECT_ID, "CodigosAmigo", code), { uid }, { exists: false })
+        ]);
+      } else {
+        await rollback(env, token, transaction);
+      }
+      return { code, friends: list };
+    }
+
+    const text = await request.text();
+    let payload;
+    try { payload = text.length <= 160 ? JSON.parse(text) : null; } catch { payload = null; }
+    const code = typeof payload?.code === "string" ? payload.code.trim().toUpperCase() : "";
+    if (!FRIEND_CODE.test(code)) throw new ProfileApiError("INVALID_FRIEND_CODE", 400, "Escribe un código de 10 caracteres.");
+    const codeName = docName(env.FIREBASE_PROJECT_ID, "CodigosAmigo", code);
+    const codeDoc = (await batchGet(env, token, transaction, [codeName])).get(codeName);
+    const otherId = readField(codeDoc, "uid");
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(otherId ?? "")) {
+      throw new ProfileApiError("FRIEND_NOT_FOUND", 404, "No encontramos a nadie con ese código.");
+    }
+    if (uid === otherId) throw new ProfileApiError("FRIEND_SELF", 409, "Ese es tu propio código.");
+    const otherName = docName(env.FIREBASE_PROJECT_ID, "Usuarios", otherId);
+    const other = (await batchGet(env, token, transaction, [otherName])).get(otherName);
+    if (!other) throw new ProfileApiError("FRIEND_NOT_FOUND", 404, "No encontramos a nadie con ese código.");
+    const otherFriends = friendIds(other);
+    const writes = [];
+    for (const [ids, newId, document, name] of [[friends, otherId, user, userName], [otherFriends, uid, other, otherName]]) {
+      if (ids.includes(newId)) continue;
+      if (ids.length >= MAX_FRIENDS) throw new ProfileApiError("FRIEND_LIMIT", 409, "Una de las dos listas de amigos está llena.");
+      writes.push(updateWrite(name, { amigos: JSON.stringify([...ids, newId]) }, { updateTime: document.updateTime }));
+    }
+    if (writes.length) await commit(env, token, transaction, writes);
+    else await rollback(env, token, transaction);
+    return { friend: friendSummary(otherId, other) };
+  } catch (error) {
+    await rollback(env, token, transaction);
+    throw error;
+  }
+}
+
+export async function hasFriend(env, uid, targetUid) {
+  const token = await serviceAccessToken(env);
+  const name = docName(env.FIREBASE_PROJECT_ID, "Usuarios", uid);
+  const user = (await batchGet(env, token, undefined, [name])).get(name);
+  return friendIds(user).includes(targetUid);
+}
+
+function viewProgression(document, now = Date.now()) {
+  return progressionView(nonNegativeCounter(readField(document, "monedas")),
+    readCardProgress(readField(document, "progresoCartas")),
+    readField(document, "ultimoRegaloDiario"), readField(document, "rachaDiaria"), now);
+}
+
+const progressionErrors = {
+  DAILY_ALREADY_CLAIMED: "Ya has reclamado el regalo de hoy.",
+  CHEST_NOT_ENOUGH_COINS: "No tienes monedas suficientes para abrir el cofre.",
+  CARD_NOT_ENOUGH_COPIES: "Todavía no tienes suficientes copias.",
+  CARD_MAX_LEVEL: "Esta carta ya está al máximo nivel.",
+  UNKNOWN_CARD: "Esta carta no existe."
+};
+
+async function updateProgression(request, env, uid, token, userName) {
+  const text = await request.text();
+  let input;
+  try { input = text.length <= 512 ? JSON.parse(text) : null; } catch { input = null; }
+  const { action, requestId, card = null, expectedCopies } = input ?? {};
+  if (!["daily", "chest", "upgrade"].includes(action) || typeof requestId !== "string" ||
+      !/^[0-9a-f-]{36}$/.test(requestId) ||
+      (action === "upgrade" ? typeof card !== "string" || card.length > 40 : card !== null)) {
+    throw new ProfileApiError("INVALID_PROGRESSION_REQUEST", 400, "La operación no es válida.");
+  }
+  const receiptName = docName(env.FIREBASE_PROJECT_ID, "OperacionesProgreso", `${uid}_${requestId}`);
+  const transaction = await beginTransaction(env, token);
+  try {
+    const docs = await batchGet(env, token, transaction, [userName, receiptName]);
+    const user = docs.get(userName);
+    if (!user) throw new ProfileApiError("PROFILE_REQUIRED", 409, "Abre primero tu perfil.");
+    const receipt = docs.get(receiptName);
+    if (receipt) {
+      if (readField(receipt, "accion") !== action || readField(receipt, "carta") !== card) {
+        throw new ProfileApiError("PROGRESSION_REQUEST_REUSED", 409, "La operación no coincide con la original.");
+      }
+      await rollback(env, token, transaction);
+      return { progression: viewProgression(user), ...JSON.parse(readField(receipt, "respuesta")) };
+    }
+    if (action === "upgrade" && expectedCopies === undefined) {
+      throw new ProfileApiError("UPGRADE_APP_OUTDATED", 409, "Actualiza FortRush para usar el coste de mejora por nivel.");
+    }
+    const now = Date.now();
+    const tickets = JSON.parse(readField(user, "cofresOffline") ?? "[]");
+    const ticketIndex = action === "chest" ? tickets.findIndex(ticket => ticket.requestId === requestId) : -1;
+    const ticket = tickets[ticketIndex];
+    const ids = [...Object.keys(MATCH_BALANCE.cards.troops), ...Object.keys(MATCH_BALANCE.cards.towers)];
+    let draw = 0;
+    const next = ticket
+      ? applyProgression(viewProgression(user, now), action, card, () => ids.indexOf(ticket.loot[draw++]))
+      : applyProgression(viewProgression(user, now), action, card);
+    if (next.error) {
+      throw new ProfileApiError(next.error, 409, progressionErrors[next.error]);
+    }
+    if (action === "upgrade" && expectedCopies !== next.upgradeCost) {
+      throw new ProfileApiError("UPGRADE_COST_CHANGED", 409, "El coste cambió. Revisa las copias necesarias y vuelve a pulsar Mejorar.");
+    }
+    const fields = { monedas: next.coins, progresoCartas: JSON.stringify(next.cards) };
+    if (ticketIndex >= 0) fields.cofresOffline = JSON.stringify(tickets.filter((_, index) => index !== ticketIndex));
+    if (action === "daily") {
+      fields.ultimoRegaloDiario = next.lastClaim;
+      fields.rachaDiaria = next.streak;
+    }
+    const response = { loot: next.loot ?? [], earned: next.earned ?? 0, upgraded: next.upgraded ?? null };
+    await commit(env, token, transaction, [
+      updateWrite(userName, fields, { updateTime: user.updateTime }),
+      updateWrite(receiptName, { accion: action, carta: card, respuesta: JSON.stringify(response) },
+        { exists: false, serverTimestamps: ["creadoEn"] })
+    ]);
+    return {
+      progression: viewProgression({ fields: { ...user.fields, ...encodeFields(fields) } }, now),
+      ...response
+    };
+  } catch (error) {
+    await rollback(env, token, transaction);
+    throw error;
+  }
+}
+
 async function handleProfileApiOnce(request, env, uid, email = "") {
   const url = new URL(request.url);
   const token = await serviceAccessToken(env);
   const userDocumentName = docName(env.FIREBASE_PROJECT_ID, "Usuarios", uid);
+  if (url.pathname === "/api/profile/offline-chests" && request.method === "GET") {
+    const transaction = await beginTransaction(env, token);
+    try {
+      const user = (await batchGet(env, token, transaction, [userDocumentName])).get(userDocumentName);
+      if (!user) throw new ProfileApiError("PROFILE_REQUIRED", 409, "Abre primero tu perfil.");
+      const tickets = JSON.parse(readField(user, "cofresOffline") ?? "[]");
+      const view = viewProgression(user);
+      const target = Math.min(128, Math.max(8, Math.floor(view.coins / view.chestCost)));
+      const previous = tickets.length;
+      while (tickets.length < target) {
+        const sample = applyProgression({ ...view, coins: view.chestCost }, "chest", null);
+        tickets.push({ requestId: crypto.randomUUID(), loot: sample.loot });
+      }
+      if (tickets.length !== previous) {
+        await commit(env, token, transaction, [
+          updateWrite(userDocumentName, { cofresOffline: JSON.stringify(tickets) }, { updateTime: user.updateTime })
+        ]);
+      } else await rollback(env, token, transaction);
+      return { tickets };
+    } catch (error) {
+      await rollback(env, token, transaction);
+      throw error;
+    }
+  }
+  if (url.pathname === "/api/profile/friends" && ["GET", "POST"].includes(request.method)) {
+    return friendsApi(request, env, uid, token, userDocumentName);
+  }
+  if (request.method === "POST" && url.pathname === "/api/profile/progression") {
+    return updateProgression(request, env, uid, token, userDocumentName);
+  }
 
   if (request.method === "GET" && url.pathname === "/api/profile/me") {
     const transaction = await beginTransaction(env, token);
@@ -455,9 +647,12 @@ async function handleProfileApiOnce(request, env, uid, email = "") {
 
 export async function handleProfileApi(request, env, uid, email = "") {
   const maxAttempts = 3;
+  const operation = request.method === "POST" && ["/api/profile/progression", "/api/profile/friends"].includes(new URL(request.url).pathname)
+    ? await request.text() : null;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await handleProfileApiOnce(request, env, uid, email);
+      const current = operation === null ? request : new Request(request.url, { method: "POST", body: operation });
+      return await handleProfileApiOnce(current, env, uid, email);
     } catch (error) {
       if (!(error instanceof ProfileApiError) || error.code !== "TRANSACTION_RETRY" || attempt + 1 >= maxAttempts) {
         throw error;
@@ -503,7 +698,7 @@ function readExistingMatchSettlement(document, players) {
  * Reads public in-game names from profiles using the server credential. Names
  * supplied by Android are intentionally not accepted as authoritative here.
  */
-export async function loadMatchNicknames(env, uids) {
+export async function loadMatchProfiles(env, uids) {
   const uniqueUids = [...new Set(uids.filter((uid) => typeof uid === "string" && uid.length > 0))];
   const token = await serviceAccessToken(env);
   const transaction = await beginTransaction(env, token);
@@ -513,7 +708,11 @@ export async function loadMatchNicknames(env, uids) {
     const result = Object.fromEntries(uniqueUids.map((uid, index) => {
       const document = documents.get(names[index]);
       const nickname = validateNickname(readField(document, "apodo") ?? "");
-      return [uid, nickname.ok ? nickname.nickname : "Jugador"];
+      const cardLevels = Object.fromEntries(
+        Object.entries(readCardProgress(readField(document, "progresoCartas")))
+          .map(([id, card]) => [id, card.level])
+      );
+      return [uid, { nickname: nickname.ok ? nickname.nickname : "Jugador", cardLevels }];
     }));
     await rollback(env, token, transaction);
     return result;

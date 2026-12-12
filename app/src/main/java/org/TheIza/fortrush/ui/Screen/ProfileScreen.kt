@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,7 +48,8 @@ fun ProfileScreen(userName: String, coins: Int = 0, onChangeNickname: () -> Unit
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 120.dp)
+                .navigationBarsPadding()
+                .padding(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 94.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -70,20 +72,17 @@ fun ProfileScreen(userName: String, coins: Int = 0, onChangeNickname: () -> Unit
                     .padding(horizontal = 20.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier
-                            .size(142.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF354E37))
-                            .border(2.dp, Color(0xFFFFD46A), CircleShape)
-                    )
+                Box(
+                    modifier = Modifier.size(142.dp).clip(CircleShape).background(Color(0xFF354E37)),
+                    contentAlignment = Alignment.Center
+                ) {
                     Image(
                         painter = painterResource(R.drawable.avatar_rey),
                         contentDescription = "Avatar del rey",
                         modifier = Modifier.size(132.dp),
                         contentScale = ContentScale.Fit
                     )
+                    Box(Modifier.matchParentSize().border(2.dp, Color(0xFFFFD46A), CircleShape))
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(

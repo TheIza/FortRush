@@ -9,7 +9,7 @@ import {
 } from "./src/match-balance.mjs";
 
 test("the shared match balance contains the confirmed versioned values", () => {
-  assert.equal(MATCH_BALANCE.version, "fort-rush-2026-11-24.1");
+  assert.equal(MATCH_BALANCE.version, "fort-rush-2026-12-01.2");
   assert.equal(MATCH_BALANCE.economy.startingCoins, 150);
   assert.equal(MATCH_BALANCE.economy.maximumCoins, 1_000);
   assert.deepEqual(MATCH_BALANCE.economy.incomeBands.map((band) => band.coinsPerSecond), [5, 10]);
@@ -17,8 +17,8 @@ test("the shared match balance contains the confirmed versioned values", () => {
   assert.equal(MATCH_BALANCE.cards.troops.escudero.cost, 55);
   assert.equal(MATCH_BALANCE.cards.towers.arrow_tower.cost, 100);
   assert.equal(MATCH_BALANCE.cards.towers.cannon_tower.cost, 130);
-  assert.equal(MATCH_BALANCE.structures.wallHealth, 500);
-  assert.equal(MATCH_BALANCE.structures.castleHealth, 400);
+  assert.equal(MATCH_BALANCE.structures.wallHealth, 250);
+  assert.equal(MATCH_BALANCE.structures.castleHealth, 200);
 });
 
 test("income changes at 180 seconds and is capped without discarding the current balance", () => {

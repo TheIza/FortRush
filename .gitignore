@@ -23,3 +23,6 @@ server/cloudflare-poc/.dev.vars*
 server/cloudflare-poc/.env*
 server/.env
 server/firestore-debug.log
+
+/staging/
+/.idea/deviceManager.xml

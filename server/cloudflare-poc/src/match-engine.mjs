@@ -1,4 +1,4 @@
-import { accruePassiveCoins } from "./match-balance.mjs";
+import { accruePassiveCoins, levelStat } from "./match-balance.mjs";
 
 const DEFAULT_STEP_MS = 100;
 const DEFAULT_CONTACT_DISTANCE = 40;
@@ -40,8 +40,34 @@ function settleCoins(match, player, nowMs) {
   return player.coinsAtLastUpdate;
 }
 
+export function gateStation(path, gate) {
+  let closest = Infinity;
+  let station = 0;
+  for (let i = 1; i < path.points.length; i++) {
+    const a = path.points[i - 1];
+    const b = path.points[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lengthSquared = dx * dx + dy * dy;
+    if (!lengthSquared) continue;
+    const fraction = Math.min(1, Math.max(0, ((gate.x - a.x) * dx + (gate.y - a.y) * dy) / lengthSquared));
+    const distance = (a.x + fraction * dx - gate.x) ** 2 + (a.y + fraction * dy - gate.y) ** 2;
+    if (distance < closest) {
+      closest = distance;
+      station = path.cumLen[i - 1] + fraction * (path.cumLen[i] - path.cumLen[i - 1]);
+    }
+  }
+  return station;
+}
+
 export function initializeCombatState(match, startedAtServerMs) {
   const balance = match.balance;
+  if (!match.wallStations && match.map?.path && match.map.wallGates) {
+    match.wallStations = {
+      player1: gateStation(match.map.path, match.map.wallGates.player1),
+      player2: gateStation(match.map.path, match.map.wallGates.player2)
+    };
+  }
   match.phase = "IN_MATCH";
   match.startedAtServerMs = startedAtServerMs;
   match.troops = [];
@@ -80,9 +106,14 @@ export function pointAtDistance(map, distanceAlongPath) {
   if (points.length === 0) return { x: 0, y: 0 };
   if (points.length === 1 || distances.length !== points.length) return points[0];
   const station = clamp(distanceAlongPath, 0, total);
-  let right = distances.findIndex((value) => value >= station);
-  if (right < 1) right = 1;
-  if (right < 0) right = points.length - 1;
+  let low = 1;
+  let high = distances.length - 1;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (distances[middle] < station) low = middle + 1;
+    else high = middle;
+  }
+  const right = low;
   const left = right - 1;
   const span = Math.max(0.0001, distances[right] - distances[left]);
   const fraction = clamp((station - distances[left]) / span, 0, 1);
@@ -139,6 +170,9 @@ export function deployTroops(match, playerNumber, cardId, position, actionId, no
   const minPosition = playerNumber === 1 ? 0 : totalLength - safeHalf;
   const maxPosition = playerNumber === 1 ? safeHalf : totalLength;
   const troopIds = [];
+  const level = player.cardLevels?.[cardId] ?? 1;
+  const health = levelStat(definition.health, level);
+  const attackDamage = levelStat(definition.attackDamage, level);
   for (const offset of offsets) {
     const id = `u-${playerNumber}-${match.game.nextEntityId++}`;
     const troop = {
@@ -146,9 +180,9 @@ export function deployTroops(match, playerNumber, cardId, position, actionId, no
       ownerPlayerNumber: playerNumber,
       card: cardId,
       position: clamp(position + offset, minPosition, maxPosition),
-      health: definition.health,
-      maxHealth: definition.health,
-      attackDamage: definition.attackDamage,
+      health,
+      maxHealth: health,
+      attackDamage,
       attackIntervalMs: definition.attackIntervalMs,
       pathTravelMs: definition.pathTravelMs,
       nextAttackAtElapsedMs: elapsedMs + definition.attackIntervalMs
@@ -162,10 +196,18 @@ export function deployTroops(match, playerNumber, cardId, position, actionId, no
 
 function closestEnemyAhead(troop, troops) {
   const direction = troop.ownerPlayerNumber === 1 ? 1 : -1;
-  return troops
-    .filter((other) => other.health > 0 && other.ownerPlayerNumber !== troop.ownerPlayerNumber &&
-      direction * (other.position - troop.position) >= -0.001)
-    .sort((a, b) => Math.abs(a.position - troop.position) - Math.abs(b.position - troop.position) || a.id.localeCompare(b.id))[0] ?? null;
+  let nearest = null;
+  let distance = Infinity;
+  for (const other of troops) {
+    if (other.health <= 0 || other.ownerPlayerNumber === troop.ownerPlayerNumber ||
+        direction * (other.position - troop.position) < -0.001) continue;
+    const candidate = Math.abs(other.position - troop.position);
+    if (candidate < distance || (candidate === distance && nearest && other.id.localeCompare(nearest.id) < 0)) {
+      nearest = other;
+      distance = candidate;
+    }
+  }
+  return nearest;
 }
 
 function isEscudero(troop) { return troop.card === "escudero"; }
@@ -188,22 +230,21 @@ function towerRange(match, tower) {
   return match.map.width * definition.rangeAsBoardWidth;
 }
 
-function isTroopInTowerRange(match, tower, troop) {
-  const slot = slotForTower(match, tower);
-  if (!slot) return false;
-  return distanceBetween(slot, pointAtDistance(match.map, troop.position)) <= towerRange(match, tower);
-}
-
 function chooseTowerTarget(match, tower) {
-  const enemies = match.troops.filter((troop) => troop.health > 0 &&
-    troop.ownerPlayerNumber !== tower.ownerPlayerNumber && isTroopInTowerRange(match, tower, troop));
-  enemies.sort((a, b) => {
-    const advancement = tower.ownerPlayerNumber === 1 ? a.position - b.position : b.position - a.position;
-    return advancement || a.health - b.health || a.id.localeCompare(b.id);
-  });
-  return enemies[0] ?? null;
+  const slot = slotForTower(match, tower);
+  if (!slot) return null;
+  const range = towerRange(match, tower);
+  let target = null;
+  for (const troop of match.troops) {
+    if (troop.health <= 0 || troop.ownerPlayerNumber === tower.ownerPlayerNumber) continue;
+    if (target) {
+      const advancement = tower.ownerPlayerNumber === 1 ? troop.position - target.position : target.position - troop.position;
+      if ((advancement || troop.health - target.health || troop.id.localeCompare(target.id)) >= 0) continue;
+    }
+    if (distanceBetween(slot, pointAtDistance(match.map, troop.position)) <= range) target = troop;
+  }
+  return target;
 }
-
 function shootTowers(match, elapsedMs) {
   for (const tower of match.towers) {
     const definition = match.balance.cards.towers[tower.card];
@@ -218,7 +259,7 @@ function shootTowers(match, elapsedMs) {
       id: `p-${match.game.nextEntityId++}`,
       ownerPlayerNumber: tower.ownerPlayerNumber,
       card: tower.card,
-      targetTroopId: tower.card === "arrow_tower" ? target.id : null,
+      targetTroopId: definition.explosionRadiusAsOwnRange ? null : target.id,
       targetPosition: target.position,
       origin: { x: slot.x, y: slot.y },
       impactAtElapsedMs: elapsedMs + travelMs
@@ -239,7 +280,7 @@ function grantWallReward(match, attackerNumber, nowMs) {
   defender.coinsAtLastUpdate += match.balance.economy.wallBreakReward.defender;
 }
 
-function finishMatch(match, winnerPlayerNumber, reason, elapsedMs) {
+export function finishMatch(match, winnerPlayerNumber, reason, elapsedMs) {
   if (match.phase === "FINISHED") return;
   match.phase = "FINISHED";
   match.game.result = {
@@ -255,6 +296,12 @@ function finishMatch(match, winnerPlayerNumber, reason, elapsedMs) {
   match.projectiles = [];
 }
 
+function wallApproach(match, attacker, totalLength, contact) {
+  const gate = match.wallStations?.[attacker === 1 ? "player2" : "player1"];
+  if (!Number.isFinite(gate)) return attacker === 1 ? totalLength - contact : contact;
+  return clamp(gate + (attacker === 1 ? -contact : contact), 0, totalLength);
+}
+
 function simulateNormalStep(match, elapsedMs, deltaMs) {
   const totalLength = match.map.path.totalLength;
   const contact = match.balance.combat?.contactDistance ?? DEFAULT_CONTACT_DISTANCE;
@@ -263,9 +310,9 @@ function simulateNormalStep(match, elapsedMs, deltaMs) {
     const enemy = closestEnemyAhead(troop, troopsAtStart);
     if (enemy && Math.abs(enemy.position - troop.position) <= contact) continue;
     const direction = troop.ownerPlayerNumber === 1 ? 1 : -1;
-    const speed = totalLength / troop.pathTravelMs;
+    const speed = totalLength / troop.pathTravelMs * (elapsedMs < (troop.slowUntilMs ?? 0) ? troop.slowMultiplier : 1);
     const defender = playerByNumber(match, troop.ownerPlayerNumber === 1 ? 2 : 1);
-    const wallStop = troop.ownerPlayerNumber === 1 ? totalLength - contact : contact;
+    const wallStop = wallApproach(match, troop.ownerPlayerNumber, totalLength, contact);
     const nextPosition = troop.position + direction * speed * deltaMs;
     // An intact wall is a physical stop: troops remain immediately behind it
     // until its health reaches zero.
@@ -289,19 +336,27 @@ function simulateNormalStep(match, elapsedMs, deltaMs) {
     const enemy = closestEnemyAhead(troop, livingAtStart);
     if (enemy && Math.abs(enemy.position - troop.position) <= contact) {
       troop.nextAttackAtElapsedMs = elapsedMs + troop.attackIntervalMs;
+      troop.lastAttackAtElapsedMs = elapsedMs;
       troopDamage.push({ targetId: enemy.id, damage: troop.attackDamage, source: "sword" });
       continue;
     }
     const defender = playerByNumber(match, troop.ownerPlayerNumber === 1 ? 2 : 1);
-    const wallStop = troop.ownerPlayerNumber === 1 ? totalLength - contact : contact;
+    const wallStop = wallApproach(match, troop.ownerPlayerNumber, totalLength, contact);
     const reachedGate = defender?.wallHealth > 0
       ? (troop.ownerPlayerNumber === 1 ? troop.position >= wallStop - 0.001 : troop.position <= wallStop + 0.001)
       : (troop.ownerPlayerNumber === 1 ? troop.position >= totalLength - 0.001 : troop.position <= 0.001);
     if (!reachedGate) continue;
     troop.nextAttackAtElapsedMs = elapsedMs + troop.attackIntervalMs;
-    if (defender.wallHealth > 0) wallDamage.set(defender.playerNumber, (wallDamage.get(defender.playerNumber) ?? 0) + troop.attackDamage);
+    troop.lastAttackAtElapsedMs = elapsedMs;
+    const card = match.balance.cards.troops[troop.card];
+    const level = playerByNumber(match, troop.ownerPlayerNumber).cardLevels?.[troop.card] ?? 1;
+    if (defender.wallHealth > 0) {
+      const damage = card.wallDamage == null ? troop.attackDamage : levelStat(card.wallDamage, level);
+      wallDamage.set(defender.playerNumber, (wallDamage.get(defender.playerNumber) ?? 0) + damage);
+    }
     else {
-      castleDamage.set(defender.playerNumber, (castleDamage.get(defender.playerNumber) ?? 0) + troop.attackDamage);
+      const damage = card.castleDamage == null ? troop.attackDamage : levelStat(card.castleDamage, level);
+      castleDamage.set(defender.playerNumber, (castleDamage.get(defender.playerNumber) ?? 0) + damage);
       castleEntryTroops.add(troop.id);
     }
   }
@@ -312,9 +367,17 @@ function simulateNormalStep(match, elapsedMs, deltaMs) {
   const projectileDamage = [];
   for (const projectile of impactProjectiles) {
     const definition = match.balance.cards.towers[projectile.card];
-    if (projectile.card === "arrow_tower") {
+    const level = playerByNumber(match, projectile.ownerPlayerNumber).cardLevels?.[projectile.card] ?? 1;
+    const baseDamage = levelStat(definition.damage, level);
+    if (!definition.explosionRadiusAsOwnRange) {
       if (stillLivingAtImpact.has(projectile.targetTroopId)) {
-        projectileDamage.push({ targetId: projectile.targetTroopId, damage: definition.damage, source: "arrow" });
+        const target = livingAtStart.find((troop) => troop.id === projectile.targetTroopId);
+        const damage = baseDamage * (target.card === "ariete" ? (definition.ramDamageMultiplier ?? 1) : 1);
+        projectileDamage.push({ targetId: target.id, damage, source: projectile.card === "arrow_tower" ? "arrow" : "direct" });
+        if (definition.slowDurationMs) {
+          target.slowUntilMs = Math.max(target.slowUntilMs ?? 0, elapsedMs + definition.slowDurationMs);
+          target.slowMultiplier = definition.slowMultiplier;
+        }
       }
       continue;
     }
@@ -324,7 +387,7 @@ function simulateNormalStep(match, elapsedMs, deltaMs) {
     for (const enemy of livingAtStart) {
       if (enemy.ownerPlayerNumber === projectile.ownerPlayerNumber) continue;
       if (distanceBetween(blastPoint, pointAtDistance(match.map, enemy.position)) <= actualRadius) {
-        projectileDamage.push({ targetId: enemy.id, damage: definition.damage, source: "cannon" });
+        projectileDamage.push({ targetId: enemy.id, damage: baseDamage, source: "cannon" });
       }
     }
   }
@@ -455,11 +518,11 @@ export function createGameSnapshot(match, playerNumber, nowMs) {
   const elapsed = Math.max(0, Math.min(nowMs - match.startedAtServerMs, match.balance.match.durationMs + (match.balance.match.suddenDeathDurationMs ?? DEFAULT_SUDDEN_DEATH_MS)));
   const worldTroops = (match.troops ?? []).map((troop) => {
     const point = pointAtDistance(match.map, troop.position);
-    return { id: troop.id, ownerPlayerNumber: troop.ownerPlayerNumber, card: troop.card, x: point.x / match.map.width, y: point.y / match.map.height, pathDistance: troop.position, health: troop.health, maxHealth: troop.maxHealth };
+    return { id: troop.id, ownerPlayerNumber: troop.ownerPlayerNumber, card: troop.card, x: point.x / match.map.width, y: point.y / match.map.height, pathDistance: troop.position, health: troop.health, maxHealth: troop.maxHealth, lastAttackAtElapsedMs: troop.lastAttackAtElapsedMs };
   });
   const worldTowers = (match.towers ?? []).map((tower) => ({ slotId: tower.slotId, ownerPlayerNumber: tower.ownerPlayerNumber, card: tower.card }));
   const worldProjectiles = (match.projectiles ?? []).map((projectile) => {
-    const target = projectile.card === "arrow_tower"
+    const target = projectile.targetTroopId != null
       ? match.troops.find((troop) => troop.id === projectile.targetTroopId)
       : null;
     const targetPoint = target ? pointAtDistance(match.map, target.position) : pointAtDistance(match.map, projectile.targetPosition);

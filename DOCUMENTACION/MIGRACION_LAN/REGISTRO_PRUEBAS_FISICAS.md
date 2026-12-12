@@ -31,3 +31,11 @@ Cuando haya acceso a un segundo Android:
 3. Invertir los roles de host/cliente en ambas redes.
 4. Registrar modelo, Android/API, tipo de red, permission state, dirección resuelta por NSD, error completo, y éxito/fallo de cada dirección.
 5. No ocultar la asimetría: ambos sentidos deben pasar para aceptar el transporte.
+
+## 29/11/2026 · Matchmaking con router Wi-Fi
+
+La usuaria probó FortRush-LAN-diagnostico-2 entre un teléfono Android y un emulador conectados por una red Wi-Fi de router. Los dos se descubrieron automáticamente, mostraron el apodo rival, completaron la cuenta atrás y llegaron a «Conexión preparada». Prueba superada para esa combinación. Queda pendiente la validación con dos teléfonos físicos, mediante hotspot y con la red local activa pero sin Internet.
+
+## Pruebas manuales del combate LAN
+
+Resultado informado por la usuaria sobre la APK de combate: **27 pruebas, 18 superadas y 9 fallidas**. La usuaria confirmó matchmaking, mapa, economía, despliegue, construcción y venta, ataques, victoria, derrota, rendición y muerte súbita. Los fallos descritos fueron cruce visible de muros intactos y desincronización (invitado lento, retraso de aproximadamente 2 s en seleccionar, relojes distintos, animación entrecortada y degradación al sumar entidades). La defensa con muchas torres se comunicó como observación de jugabilidad. El mensaje no incluía fichas individuales para las 27 ejecuciones, por lo que no se asignaron identificadores, resultados por caso ni redes o dispositivos específicos que no se reportaron.

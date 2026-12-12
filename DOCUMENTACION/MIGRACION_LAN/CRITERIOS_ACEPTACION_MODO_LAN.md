@@ -21,7 +21,13 @@
 - [ ] La búsqueda no vence ni se reinicia por cumplir 30 s; aparece un aviso informativo y Cancelar sigue funcionando.
 - [ ] Una acción válida produce el mismo resultado autoritativo para ambos dispositivos; mensajes repetidos no duplican acciones.
 - [ ] Solo el host ejecuta decisiones de combate, temporizador, victoria y resultado. El cliente dibuja/suaviza estados sin cambiar reglas.
-- [ ] Se prueba pérdida breve de conexión y reconexión dentro de 30 s mientras host y estado siguen vivos.
+- [ ] Al perder al invitado, el host sigue avanzando reloj, monedas, tropas, ataques y resultado, y puede ejecutar sus propias acciones.
+- [ ] El invitado muestra que perdió contacto con el anfitrión y un único plazo de 30 s desde la detección, sin reinicio por cada intento. Se bloquean y descartan acciones pendientes.
+- [ ] Si el host conserva el estado, la reconexión entrega el snapshot actual completo, confirmado por secuencia. El host conserva la autoridad.
+- [ ] Si vence el plazo o se pierde el estado autoritativo, el invitado cancela sin recompensas. Si ya hay resultado definitivo, se conserva y se recupera por el canal local cuando canjea su comprobante.
+- [ ] Un corte de red y un proceso anfitrión destruido se prueban por separado. No hay migración de host ni segunda simulación autoritativa.
+- [ ] Con muro intacto, ambos bandos se detienen ante la puerta dibujada y la dañan. Tras destruirla pueden alcanzar el castillo.
+- [ ] Seleccionar cartas responde localmente, y una partida a 40 tropas y 14 torres sigue mostrando tiempos y entidades coherentes en ambos equipos. Registrar tiempos de motor, tamaño de paquetes, latencia visual y condiciones del dispositivo.
 - [ ] Si Android elimina el proceso host y se pierde el estado, la partida se cancela y nadie gana monedas. No se finge recuperación del combate.
 - [ ] No se guarda la simulación completa por tick ni se promete reanudar después de la muerte del host.
 

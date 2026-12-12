@@ -11,6 +11,7 @@ val localPropertiesFile = rootProject.file("local.properties")
 if (localPropertiesFile.exists()) localPropertiesFile.inputStream().use(localProperties::load)
 val apiBaseUrl = localProperties.getProperty("fortRushApiBaseUrl", "http://10.0.2.2:3000").trimEnd('/')
 val matchmakingBaseUrl = localProperties.getProperty("fortRushMatchmakingBaseUrl", apiBaseUrl).trimEnd('/')
+val ktorLanVersion = "3.6.2"
 val escapedApiBaseUrl = apiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 val escapedMatchmakingBaseUrl = matchmakingBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 
@@ -34,6 +35,7 @@ android {
 
     buildTypes {
         debug {
+            versionNameSuffix = "-campo-entrenamiento-1"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
         release {
@@ -70,6 +72,13 @@ dependencies {
     implementation(libs.firebase.firestore)
     implementation(libs.googleid)
     implementation(libs.okhttp)
+    implementation("io.ktor:ktor-client-core:$ktorLanVersion")
+    implementation("io.ktor:ktor-client-cio:$ktorLanVersion")
+    implementation("io.ktor:ktor-client-websockets:$ktorLanVersion")
+    implementation("io.ktor:ktor-server-core:$ktorLanVersion")
+    implementation("io.ktor:ktor-server-cio:$ktorLanVersion")
+    implementation("io.ktor:ktor-server-websockets:$ktorLanVersion")
+    implementation("io.github.dokar3:quickjs-kt-android:1.0.18")
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
     androidTestImplementation(platform(libs.androidx.compose.bom))
@@ -79,3 +88,13 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
+
+val lanEngineAssets = layout.buildDirectory.dir("generated/lanEngineAssets").get().asFile
+val syncLanEngineAssets = tasks.register<Sync>("syncLanEngineAssets") {
+    from(rootProject.file("server/cloudflare-poc/src")) {
+        include("match-engine.mjs", "match-balance.mjs", "shared-map.mjs", "map-v2.mjs")
+    }
+    into(lanEngineAssets.resolve("lan"))
+}
+android.sourceSets.getByName("main").assets.srcDir(lanEngineAssets)
+tasks.named("preBuild").configure { dependsOn(syncLanEngineAssets) }

@@ -45,7 +45,7 @@ test("la misma semilla produce el mismo mapa, slots y cobertura", () => {
   assert.ok(first.path.points.length > 20);
   assert.equal(first.path.points.length, first.path.cumLen.length);
   assert.equal(first.path.cumLen.at(-1), first.path.totalLength);
-  assert.equal(first.slots.length, 14);
+  assert.ok([8, 10].includes(first.slots.length));
   assert.equal(inspectSlots(first.slots, first.path).valid, true);
 });
 
@@ -56,9 +56,11 @@ test("semillas distintas producen geometrías de camino distintas", () => {
   assert.notDeepEqual(first.path.points, second.path.points);
 });
 
-test("1.000 semillas producen caminos válidos y siete slots equilibrados por jugador", () => {
+test("1.000 semillas producen caminos válidos con cuatro o cinco huecos por jugador", () => {
   const archetypes = new Set();
   const paths = new Set();
+  const footprints = new Map();
+  const counts = new Set();
 
   for (let index = 0; index < 1000; index += 1) {
     const map = generateMap(`seed-${index}`);
@@ -66,13 +68,13 @@ test("1.000 semillas producen caminos válidos y siete slots equilibrados por ju
     const slotValidation = inspectSlots(map.slots, map.path);
     assert.equal(pathValidation.valid, true, `${map.meta.seed}: ${pathValidation.issues.join(", ")}`);
     assert.equal(slotValidation.valid, true, `${map.meta.seed}: ${slotValidation.issues.join(", ")}`);
-    assert.equal(map.slots.length, 14);
-    assert.deepEqual(slotValidation.metrics.countPerPlayer, [7, 7]);
+    const count = map.slots.length / 2;
+    assert.ok([4, 5].includes(count));
+    counts.add(count);
+    assert.deepEqual(slotValidation.metrics.countPerPlayer, [count, count]);
     const edgeMarginAt320Dp = slotValidation.metrics.minimumLateralEdgeClearance / map.width * 320;
     assert.ok(edgeMarginAt320Dp >= 32, `${map.meta.seed}: hueco a ${edgeMarginAt320Dp.toFixed(2)} dp del borde`);
-    assert.ok(map.path.totalLength >= 1800 * 1.25);
     assert.ok(map.path.totalLength <= 1800 * 3.0);
-    assert.ok(pathValidation.metrics.widthUsage >= 0.70);
     assert.ok(pathValidation.metrics.minimumRadius === null || pathValidation.metrics.minimumRadius >= map.path.width * 1.6);
     assert.equal(map.meta.usedFallback, false, `${map.meta.seed} no debería depender del respaldo`);
     assert.ok(map.meta.towerRange > 0);
@@ -82,10 +84,21 @@ test("1.000 semillas producen caminos válidos y siete slots equilibrados por ju
     assert.ok(map.meta.scoreBreakdown.ownerValueDifferencePercent < 8);
     archetypes.add(map.meta.archetype);
     paths.add(JSON.stringify(map.path.points));
+    const group = footprints.get(map.meta.archetype) ?? { slots: new Set(), minWidth: 1, maxWidth: 0 };
+    group.slots.add(map.slots.filter((slot) => slot.owner === "player1")
+      .map(({ x, y }) => `${Math.round(x / 30)},${Math.round(y / 30)}`).join("|"));
+    group.minWidth = Math.min(group.minWidth, pathValidation.metrics.widthUsage);
+    group.maxWidth = Math.max(group.maxWidth, pathValidation.metrics.widthUsage);
+    footprints.set(map.meta.archetype, group);
   }
 
   assert.deepEqual([...archetypes].sort(), [...MAP_ARCHETYPES].sort());
-  assert.ok(paths.size > 990, "las semillas deben producir formas distintas");
+  assert.ok(paths.size >= 990, "las semillas deben producir formas distintas");
+  assert.deepEqual([...counts].sort(), [4, 5]);
+  for (const [family, group] of footprints) assert.ok(group.slots.size >= 10, `${family} repite sus huecos`);
+  assert.ok(footprints.get("casi-recto").maxWidth < footprints.get("curva-central").minWidth);
+  assert.ok(footprints.get("curva-central").maxWidth < footprints.get("zigzag-diagonal").minWidth);
+  assert.ok(footprints.get("zigzag-diagonal").maxWidth < footprints.get("horquilla-central").minWidth);
 });
 
 test("las coberturas describen la distancia real al camino", () => {
@@ -136,7 +149,7 @@ test("hay cinco mapas de respaldo válidos, diferentes y con sus slots", () => {
   assert.equal(backups.length, 5);
   assert.ok(backups.every((map) => inspectPath(map.path).valid));
   assert.ok(backups.every((map) => inspectSlots(map.slots, map.path).valid));
-  assert.ok(backups.every((map) => map.slots.length === 14));
+  assert.ok(backups.every((map) => map.slots.length === 10));
   assert.equal(new Set(backups.map((map) => JSON.stringify(map.path.points))).size, 5);
 });
 

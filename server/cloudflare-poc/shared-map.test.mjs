@@ -100,9 +100,9 @@ test("shared payload carries complete deterministic geometry and fixed gate/cast
   assert.ok(Array.isArray(first.path.points));
   assert.ok(Array.isArray(first.path.cumLen));
   assert.equal(first.path.cumLen.at(-1), first.path.totalLength);
-  assert.equal(first.slots.length, 14);
-  assert.equal(first.slots.filter((slot) => slot.owner === "player1").length, 7);
-  assert.equal(first.slots.filter((slot) => slot.owner === "player2").length, 7);
+  assert.ok([8, 10].includes(first.slots.length));
+  assert.equal(first.slots.filter((slot) => slot.owner === "player1").length, first.slots.length / 2);
+  assert.equal(first.slots.filter((slot) => slot.owner === "player2").length, first.slots.length / 2);
   assert.deepEqual(first.wallGates.player1, { x: 500, y: 1548 });
   assert.deepEqual(first.wallGates.player2, { x: 500, y: 252 });
   assert.equal(first.castlePositions.player1.x, 500);
@@ -154,7 +154,7 @@ test("game_start sends the complete authoritative map to both players", async ()
     assert.equal(playerMessages[0].economy.balanceVersion, MATCH_BALANCE.version);
     assert.equal(playerMessages[0].economy.coins, MATCH_BALANCE.economy.startingCoins);
     assert.equal(playerMessages[0].economy.maximumCoins, MATCH_BALANCE.economy.maximumCoins);
-    assert.equal(playerMessages[0].map.slots.length, 14);
+    assert.ok([8, 10].includes(playerMessages[0].map.slots.length));
     assert.ok(Array.isArray(playerMessages[0].map.path.points));
   }
   assert.equal(stored.get("match").phase, "IN_MATCH");

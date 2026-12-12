@@ -1,125 +1,67 @@
 package org.TheIza.fortrush.ui.Screen
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.TheIza.fortrush.R
+import org.TheIza.fortrush.ui.components.FortRushScreenBackground
 import org.TheIza.fortrush.ui.theme.FortRushTheme
-import kotlin.math.roundToInt
 
 @Composable
 fun WelcomeScreen(onGoogleSignInClick: () -> Unit, loginStatus: String = "") {
-    val artwork = ImageBitmap.imageResource(R.drawable.bienvenida_referencia)
-    val correctedText = ImageBitmap.imageResource(R.drawable.bienvenida_texto_google)
-    val buttonLabel = stringResource(R.string.sign_in_google)
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val artworkWidth = minOf(maxWidth, maxHeight * (572f / 1024f))
-        val artworkHeight = artworkWidth * (1024f / 572f)
-        // Mirror the outer strips of the reference to continue its pattern at both edges.
-        Canvas(Modifier.fillMaxSize()) {
-            drawRect(Color(0xFF243519))
-            val tileWidth = artworkWidth.toPx()
-            val imageHeight = artworkHeight.toPx()
-            val x = (size.width - tileWidth) / 2f
-            val top = (size.height - imageHeight) / 2f
-            val bottom = top + imageHeight
-            val topSourceHeight = 120
-            val bottomSourceHeight = 180
-            val topHeight = imageHeight * topSourceHeight / artwork.height
-            val bottomHeight = imageHeight * bottomSourceHeight / artwork.height
-            fun drawStrip(y: Float, height: Float, sourceY: Int, sourceHeight: Int, flip: Boolean) {
-                val paintStrip: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = {
-                    drawImage(
-                        image = artwork,
-                        srcOffset = IntOffset(0, sourceY),
-                        srcSize = IntSize(artwork.width, sourceHeight),
-                        dstOffset = IntOffset(x.roundToInt(), y.roundToInt()),
-                        dstSize = IntSize(tileWidth.roundToInt(), height.roundToInt())
-                    )
-                }
-                if (flip) scale(1f, -1f, Offset(0f, y + height / 2f), paintStrip)
-                else paintStrip()
-            }
-            var y = top
-            var flip = true
-            while (y > 0f) {
-                y -= topHeight
-                drawStrip(y, topHeight, 0, topSourceHeight, flip)
-                flip = !flip
-            }
-            y = bottom
-            flip = true
-            while (y < size.height) {
-                drawStrip(y, bottomHeight, artwork.height - bottomSourceHeight, bottomSourceHeight, flip)
-                y += bottomHeight
-                flip = !flip
-            }
-        }
-        // Fit the reference without cropping or distorting it, with a real accessible button.
-        Box(Modifier.size(artworkWidth, artworkHeight)) {
-            Image(
-                painter = painterResource(R.drawable.bienvenida_referencia),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        FortRushScreenBackground(R.drawable.fr_fondo_inicio)
+        Column(
+            modifier = Modifier.safeDrawingPadding().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Image(painterResource(R.drawable.fort_rush_crest), null, Modifier.size(258.dp))
+            Text(
+                text = stringResource(R.string.app_name),
+                color = Color(0xFFFFDD93),
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Black,
+                fontSize = 44.sp,
+                textAlign = TextAlign.Center
             )
-            // Replace only the yellow text line, keeping the rest of the original artwork.
-            Canvas(Modifier.fillMaxSize()) {
-                clipRect(
-                    left = size.width * 0.18f,
-                    top = size.height * 0.337f,
-                    right = size.width * 0.82f,
-                    bottom = size.height * 0.397f
-                ) {
-                    drawImage(
-                        image = correctedText,
-                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .offset(x = artworkWidth * (104f / 572f), y = artworkHeight * (477f / 1024f))
-                    .size(artworkWidth * (364f / 572f), artworkHeight * (120f / 1024f))
-                    .semantics { contentDescription = buttonLabel }
-                    .clickable(role = Role.Button, onClick = onGoogleSignInClick)
-            )
-        }
-        if (loginStatus.isNotBlank()) {
-            Surface(
-                color = Color(0xEE293329),
-                modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(12.dp),
-                shape = MaterialTheme.shapes.small
+            Button(
+                onClick = onGoogleSignInClick,
+                modifier = Modifier.padding(top = 20.dp).widthIn(max = 290.dp).fillMaxWidth().heightIn(min = 54.dp),
+                shape = RoundedCornerShape(15.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF7F1E3), contentColor = Color(0xFF202B3A))
             ) {
-                Text(loginStatus, Modifier.padding(10.dp), color = Color.White, textAlign = TextAlign.Center)
+                Text(stringResource(R.string.sign_in_google), fontSize = 15.sp, textAlign = TextAlign.Center)
+            }
+            if (loginStatus.isNotBlank()) {
+                Text(
+                    loginStatus, color = Color(0xFFF3E7CC), fontSize = 14.sp,
+                    textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 290.dp).padding(top = 6.dp)
+                )
             }
         }
     }

@@ -2,35 +2,29 @@
 // Coordenadas lógicas en unidades de mapa; la pantalla las escala al dibujar.
 import { MATCH_BALANCE } from "./match-balance.mjs";
 
-export const MAP_ARCHETYPES = Object.freeze([
-  "s-suave",
-  "doble-s",
-  "zigzag-diagonal",
-  "horquilla-central",
-  "gran-c"
-]);
-
-const ARCHETYPE_SHAPES = Object.freeze({
-  "s-suave": { horizontalRun: 0.090, middleLane: 0.40 },
-  "doble-s": { horizontalRun: 0.100, middleLane: 0.50 },
-  "zigzag-diagonal": { horizontalRun: 0.060, middleLane: 0.60 },
-  "horquilla-central": { horizontalRun: 0.115, middleLane: 0.08 },
-  "gran-c": { horizontalRun: 0.120, middleLane: 0.04 }
+const ARCHETYPE_PATHS = Object.freeze({
+  "casi-recto": { width: 0.09, length: 0.85, curves: 1, waypoints: [[0, 0.14], [0.08, 0.48], [0.04, 0.74]] },
+  "curva-central": { width: 0.24, length: 0.90, curves: 2, waypoints: [[0, 0.40], [0.24, 0.76]] },
+  "zigzag-diagonal": { width: 0.45, length: 1.00, curves: 2, waypoints: [[0, 0.18], [0.37, 0.40], [0.18, 0.73]] },
+  "doble-s": { width: 0.11, length: 0.87, curves: 2, waypoints: [[0, 0.10], [0.10, 0.32], [-0.10, 0.73]] },
+  "horquilla-central": { width: 0.70, length: 1.25, curves: 4, waypoints: null }
 });
 
+export const MAP_ARCHETYPES = Object.freeze(Object.keys(ARCHETYPE_PATHS));
+
 const FALLBACK_SEEDS = Object.freeze([
-  "fallback-s-suave",
-  "fallback-doble-s",
+  "fallback-casi-recto",
+  "fallback-curva-central",
   "fallback-zigzag",
-  "fallback-horquilla",
-  "fallback-gran-c"
+  "fallback-doble-s",
+  "fallback-horquilla"
 ]);
 
 const DEFAULTS = Object.freeze({
   width: 1000,
   height: 1800,
   pathWidth: 80,
-  slotsPerPlayer: 7,
+  slotsPerPlayer: 5,
   slotRadius: 40,
   slotHalfHeightFraction: 0.027,
   slotGap: 12,
@@ -39,8 +33,8 @@ const DEFAULTS = Object.freeze({
   sampleSpacing: 14,
   minimumRadiusFactor: 1.6,
   minimumSegmentSeparationFactor: 1.12,
-  minimumWidthUsage: 0.70,
-  minimumLengthFactor: 1.25,
+  minimumWidthUsage: 0.09,
+  minimumLengthFactor: 0.85,
   maximumLengthFactor: 3.0,
   noiseFraction: 0.012,
   candidatesPerSeed: 20,
@@ -101,7 +95,7 @@ function resolvedConfig(config = {}) {
     minimumRadius: pathWidth * DEFAULTS.minimumRadiusFactor,
     minimumSegmentSeparation: pathWidth * DEFAULTS.minimumSegmentSeparationFactor,
     minimumWidthUsage: Number.isFinite(config.minimumWidthUsage)
-      ? clamp(config.minimumWidthUsage, 0.5, 0.95)
+      ? clamp(config.minimumWidthUsage, 0.01, 0.95)
       : DEFAULTS.minimumWidthUsage,
     minLength: Number.isFinite(config.minLength)
       ? config.minLength
@@ -189,7 +183,7 @@ function appendStraight(points, end, spacing) {
   }
 }
 
-function appendQuarterArc(points, center, radius, startAngle, endAngle, spacing) {
+function appendArc(points, center, radius, startAngle, endAngle, spacing) {
   const arcLength = Math.abs(endAngle - startAngle) * radius;
   const steps = Math.max(12, Math.ceil(arcLength / spacing));
   for (let step = 1; step <= steps; step += 1) {
@@ -201,20 +195,67 @@ function appendQuarterArc(points, center, radius, startAngle, endAngle, spacing)
   }
 }
 
-function makeAnalyticLowerPath(archetype, random, config, noiseFraction = config.noiseFraction) {
+function roundedLowerPath(waypoints, random, config, noiseFraction) {
+  const centerX = config.width / 2;
+  const gateY = config.height * 0.86;
+  const centerY = config.height / 2;
+  const span = gateY - centerY;
+  const side = random() < 0.5 ? -1 : 1;
+  const widthScale = 1 + (random() * 2 - 1) * noiseFraction * 7;
+  const vertices = [
+    { x: centerX, y: config.height * 0.925 },
+    ...waypoints.map(([x, t]) => ({
+      x: centerX + x * config.width * side * widthScale,
+      y: gateY - span * (t + (random() * 2 - 1) * noiseFraction * 1.8)
+    })),
+    { x: centerX, y: centerY }
+  ];
+  const points = [vertices[0]];
+  const landmarks = [0];
+  const spacing = config.pathWidth * 0.16;
+  const radius = config.pathWidth * 2.15;
+  for (let index = 1; index < vertices.length - 1; index += 1) {
+    const previous = vertices[index - 1];
+    const corner = vertices[index];
+    const next = vertices[index + 1];
+    const incoming = Math.atan2(corner.y - previous.y, corner.x - previous.x);
+    const outgoing = Math.atan2(next.y - corner.y, next.x - corner.x);
+    const turn = Math.atan2(Math.sin(outgoing - incoming), Math.cos(outgoing - incoming));
+    if (Math.abs(turn) < 0.01) continue;
+    const inset = radius * Math.tan(Math.abs(turn) / 2);
+    const entrance = {
+      x: corner.x - Math.cos(incoming) * inset,
+      y: corner.y - Math.sin(incoming) * inset
+    };
+    const turnSide = Math.sign(turn);
+    const center = {
+      x: entrance.x - Math.sin(incoming) * radius * turnSide,
+      y: entrance.y + Math.cos(incoming) * radius * turnSide
+    };
+    const startAngle = incoming - turnSide * Math.PI / 2;
+    appendStraight(points, entrance, spacing);
+    landmarks.push(points.length - 1);
+    appendArc(points, center, radius, startAngle, startAngle + turn, spacing);
+    landmarks.push(points.length - 1);
+  }
+  appendStraight(points, vertices.at(-1), spacing);
+  landmarks.push(points.length - 1);
+  return { points, landmarks };
+}
+
+function hairpinLowerPath(random, config, noiseFraction) {
   const centerX = config.width / 2;
   const centerY = config.height / 2;
   const gateY = config.height * 0.86;
   const startY = config.height * 0.925;
-  const shape = ARCHETYPE_SHAPES[archetype];
   const spacing = config.pathWidth * 0.16;
-  const middleStraight = config.pathWidth * shape.middleLane;
+  const middleStraight = config.pathWidth * 0.08;
   const centerTail = config.pathWidth * 0.18;
   const verticalGap = gateY - centerY;
   const radiusBase = (verticalGap - middleStraight - centerTail) / 4;
   const radius = radiusBase + (random() * 2 - 1) * config.pathWidth * noiseFraction;
   const side = random() < 0.5 ? -1 : 1;
-  const horizontalRun = config.width * shape.horizontalRun +
+  const horizontalRun = config.width * 0.115 +
     (random() * 2 - 1) * config.width * noiseFraction * 0.35;
   const points = [{ x: centerX, y: startY }];
   const landmarks = [0];
@@ -229,11 +270,11 @@ function makeAnalyticLowerPath(archetype, random, config, noiseFraction = config
 
   // Cuatro arcos de un cuarto de círculo trasladan la ruta al lateral y la devuelven
   // al centro. El radio se calcula para respetar la altura disponible entre puerta y centro.
-  appendQuarterArc(points, { x: centerX - radius, y: gateY }, radius, 0, -Math.PI / 2, spacing);
+  appendArc(points, { x: centerX - radius, y: gateY }, radius, 0, -Math.PI / 2, spacing);
   mark();
   appendStraight(points, { x: centerX - radius - horizontalRun, y: gateY - radius }, spacing);
   mark();
-  appendQuarterArc(
+  appendArc(
     points,
     { x: centerX - radius - horizontalRun, y: gateY - radius * 2 },
     radius,
@@ -246,7 +287,7 @@ function makeAnalyticLowerPath(archetype, random, config, noiseFraction = config
   const sideLaneY = gateY - radius * 2 - middleStraight;
   appendStraight(points, { x: centerX - radius * 2 - horizontalRun, y: sideLaneY }, spacing);
   mark();
-  appendQuarterArc(
+  appendArc(
     points,
     { x: centerX - radius - horizontalRun, y: sideLaneY },
     radius,
@@ -257,7 +298,7 @@ function makeAnalyticLowerPath(archetype, random, config, noiseFraction = config
   mark();
   appendStraight(points, { x: centerX - radius, y: sideLaneY - radius }, spacing);
   mark();
-  appendQuarterArc(
+  appendArc(
     points,
     { x: centerX - radius, y: sideLaneY - radius * 2 },
     radius,
@@ -381,7 +422,10 @@ function resampleByArcLength(points, spacing) {
 }
 
 function buildFullPath(archetype, random, config, noiseFraction = config.noiseFraction) {
-  const analytic = makeAnalyticLowerPath(archetype, random, config, noiseFraction);
+  const { waypoints } = ARCHETYPE_PATHS[archetype];
+  const analytic = waypoints
+    ? roundedLowerPath(waypoints, random, config, noiseFraction)
+    : hairpinLowerPath(random, config, noiseFraction);
   const controls = selectIrregularControlPoints(analytic.points, analytic.landmarks, random, config);
   const lowerDense = interpolateControlPoints(controls);
   const lower = resampleByArcLength(lowerDense, config.sampleSpacing);
@@ -638,7 +682,9 @@ function generateTowerSlots(path, random, config) {
 export function inspectSlots(slots, path, configInput = {}) {
   const config = resolvedConfig(configInput);
   const issues = [];
-  if (!Array.isArray(slots) || slots.length !== config.slotsPerPlayer * 2) {
+  const count = configInput.slotsPerPlayer ?? slots?.length / 2;
+  if (!Array.isArray(slots) || (configInput.slotsPerPlayer == null && ![4, 5].includes(count)) ||
+      (configInput.slotsPerPlayer != null && slots.length !== config.slotsPerPlayer * 2)) {
     return { valid: false, issues: ["número de slots incorrecto"], metrics: null };
   }
   const playerOne = slots.filter((slot) => slot.owner === "player1");
@@ -649,7 +695,8 @@ export function inspectSlots(slots, path, configInput = {}) {
       config.width - config.slotRadius - slot.x
     )))
     : null;
-  if (playerOne.length !== config.slotsPerPlayer || playerTwo.length !== config.slotsPerPlayer) {
+  const expected = configInput.slotsPerPlayer == null ? count : config.slotsPerPlayer;
+  if (playerOne.length !== expected || playerTwo.length !== expected) {
     issues.push("los slots no están repartidos entre los dos jugadores");
   }
   if (Number.isFinite(minimumLateralEdgeClearance) &&
@@ -896,7 +943,7 @@ export function inspectPath(path, configInput = {}) {
   return { valid: issues.length === 0, issues, metrics };
 }
 
-function scorePath(metrics, config) {
+function scorePath(metrics, config, targetCurves) {
   const lengthMidpoint = (config.minLength + config.maxLength) / 2;
   const lengthRange = Math.max((config.maxLength - config.minLength) / 2, 1);
   const lengthFit = clamp(1 - Math.abs(metrics.totalLength - lengthMidpoint) / lengthRange, 0, 1);
@@ -907,12 +954,12 @@ function scorePath(metrics, config) {
   const separationFit = metrics.minimumSeparation === null
     ? 1
     : clamp(metrics.minimumSeparation / config.minimumSegmentSeparation, 0, 1);
-  const curveFit = metrics.curveCount >= 3 && metrics.curveCount <= 6 ? 1 : 0.5;
+  const curveFit = 1 / (1 + Math.abs(metrics.curveCount - targetCurves));
   return Math.round((lengthFit * 0.35 + widthFit * 0.20 + radiusFit * 0.20 + separationFit * 0.15 + curveFit * 0.10) * 100);
 }
 
-function scoreCandidate(metrics, slots, config) {
-  const pathScore = scorePath(metrics, config) / 100;
+function scoreCandidate(metrics, slots, config, targetCurves) {
+  const pathScore = scorePath(metrics, config, targetCurves) / 100;
   const values = slots.map((slot) => slot.value);
   const meanValue = values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length);
   const variance = values.reduce((sum, value) => sum + (value - meanValue) ** 2, 0) / Math.max(1, values.length);
@@ -925,9 +972,7 @@ function scoreCandidate(metrics, slots, config) {
   const lengthMidpoint = (config.minLength + config.maxLength) / 2;
   const lengthFit = clamp(1 - Math.abs(metrics.totalLength - lengthMidpoint) /
     Math.max((config.maxLength - config.minLength) / 2, 1), 0, 1);
-  const curveFit = metrics.curveCount >= 3 && metrics.curveCount <= 6
-    ? 1
-    : clamp(1 - Math.min(Math.abs(metrics.curveCount - 3), Math.abs(metrics.curveCount - 6)) / 3, 0, 1);
+  const curveFit = 1 / (1 + Math.abs(metrics.curveCount - targetCurves));
   const openingFit = clamp(metrics.widthUsage / config.minimumWidthUsage, 0, 1);
   const clearanceFit = Math.min(
     metrics.minimumRadius === null ? 1 : clamp(metrics.minimumRadius / config.minimumRadius, 0, 1),
@@ -955,7 +1000,12 @@ function scoreCandidate(metrics, slots, config) {
 
 function candidateMap(seed, archetype, random, config, noiseFraction, slotSeed = hashSeed(`${seed}|${archetype}|slots`)) {
   const path = buildFullPath(archetype, random, config, noiseFraction);
-  const inspected = inspectPath(path, config);
+  const shape = ARCHETYPE_PATHS[archetype];
+  const inspected = inspectPath(path, {
+    ...config,
+    minimumWidthUsage: Math.max(config.minimumWidthUsage, shape.width),
+    minLength: Math.max(config.minLength, config.height * shape.length)
+  });
   const slots = inspected.valid
     ? generateTowerSlots(path, mulberry32(mixSeed(slotSeed ^ 0xa511e9b3)), config)
     : null;
@@ -965,7 +1015,7 @@ function candidateMap(seed, archetype, random, config, noiseFraction, slotSeed =
     metrics: null
   };
   const score = inspected.metrics && slots
-    ? scoreCandidate(inspected.metrics, slots, config)
+    ? scoreCandidate(inspected.metrics, slots, config, shape.curves)
     : { score: 0, breakdown: null };
   return {
     map: {
@@ -978,7 +1028,7 @@ function candidateMap(seed, archetype, random, config, noiseFraction, slotSeed =
         archetype,
         score: score.score,
         scoreBreakdown: score.breakdown,
-        pathScore: scorePath(inspected.metrics ?? { totalLength: 0, widthUsage: 0, minimumRadius: 0, minimumSeparation: 0 }, config),
+        pathScore: scorePath(inspected.metrics ?? { totalLength: 0, widthUsage: 0, minimumRadius: 0, minimumSeparation: 0 }, config, shape.curves),
         metrics: inspected.metrics,
         slotMetrics: inspectedSlots.metrics,
         towerRange: rounded(config.towerRange),
@@ -1012,7 +1062,10 @@ export function getFallbackMaps(configInput = {}) {
 export function generateMap(seed, configInput = {}) {
   const seedText = String(seed);
   const initialSeed = hashSeed(seed);
-  const config = resolvedConfig(configInput);
+  const config = resolvedConfig({
+    ...configInput,
+    slotsPerPlayer: configInput.slotsPerPlayer ?? (4 + (mixSeed(initialSeed ^ 0x124d58b7) & 1))
+  });
   const selectedArchetype = MAP_ARCHETYPES[mixSeed(initialSeed ^ 0x6d2b79f5) % MAP_ARCHETYPES.length];
 
   for (let attempt = 0; attempt < config.maxAttempts; attempt += 1) {
@@ -1047,7 +1100,8 @@ export function generateMap(seed, configInput = {}) {
   if (fallbackMaps.length === 0) {
     throw new Error("No se pudo generar un camino válido ni encontrar un respaldo válido.");
   }
-  const chosen = fallbackMaps[initialSeed % fallbackMaps.length];
+  const chosen = fallbackMaps.find((map) => map.meta.archetype === selectedArchetype) ??
+    fallbackMaps[initialSeed % fallbackMaps.length];
   return {
     ...chosen,
     meta: { ...chosen.meta, seed: seedText, attempts: config.maxAttempts, usedFallback: true }

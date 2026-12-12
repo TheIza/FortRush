@@ -1,5 +1,7 @@
 # Plan de migración y estabilización del modo LAN
 
+> Actualización de estabilidad: la política de desconexión de este documento histórico se sustituye por la de ESTABILIDAD_LAN.md. El anfitrión continúa el combate cuando el invitado pierde la conexión, con 30 s de espera solo en el cliente.
+
 **Estado (27/11/2026):** la usuaria considera superados provisionalmente WebSockets, NSD y QuickJS. El diseño de protocolo y matchmaking automático está autorizado. La implementación funcional LAN todavía no ha comenzado. La prueba entre dos móviles físicos sigue siendo obligatoria.
 
 ## Objetivo

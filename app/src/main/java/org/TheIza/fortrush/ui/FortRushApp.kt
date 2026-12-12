@@ -1,6 +1,13 @@
 package org.TheIza.fortrush.ui
 
+import android.os.SystemClock
+
+import android.util.Log
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -9,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,10 +30,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.sp
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import org.json.JSONObject
+import org.TheIza.fortrush.data.nickname.CardProgress
+import org.TheIza.fortrush.data.nickname.NicknameApiException
 import org.TheIza.fortrush.data.nickname.NicknameProfile
+import org.TheIza.fortrush.data.nickname.OfflineChestStore
+import org.TheIza.fortrush.data.nickname.progressionErrorMessage
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.TheIza.fortrush.data.nickname.NicknameRepository
+import org.TheIza.fortrush.data.nickname.Friend
+import org.TheIza.fortrush.data.matchmaking.lanAccountKey
+import org.TheIza.fortrush.ui.Screen.FriendsScreen
+import org.TheIza.fortrush.data.nickname.ProfileProgression
+import org.TheIza.fortrush.data.nickname.cardProgress
+import org.TheIza.fortrush.data.nickname.defaultUpgradeCosts
+import org.TheIza.fortrush.data.matchmaking.LanMatchmakingEvent
+import org.TheIza.fortrush.data.matchmaking.LanMatchmakingRepository
 import org.TheIza.fortrush.data.matchmaking.MatchmakingConnection
 import org.TheIza.fortrush.data.matchmaking.MatchmakingEvent
 import org.TheIza.fortrush.data.matchmaking.MatchmakingRepository
@@ -35,13 +64,17 @@ import org.TheIza.fortrush.data.matchmaking.MatchGameResult
 import org.TheIza.fortrush.data.matchmaking.MatchGameSnapshot
 import org.TheIza.fortrush.data.matchmaking.MatchTroopCard
 import org.TheIza.fortrush.data.matchmaking.MatchTowerCard
-import org.TheIza.fortrush.data.matchmaking.createDebugBotMap
+import org.TheIza.fortrush.data.matchmaking.LanTrainingSession
 import org.TheIza.fortrush.ui.Screen.CardsScreen
+import org.TheIza.fortrush.ui.Screen.ChestScreen
+import org.TheIza.fortrush.ui.Screen.DailyGiftDialog
 import org.TheIza.fortrush.ui.Screen.HomeScreen
 import org.TheIza.fortrush.ui.Screen.ProfileScreen
 import org.TheIza.fortrush.ui.Screen.MatchmakingScreen
 import org.TheIza.fortrush.ui.Screen.MatchmakingStage
 import org.TheIza.fortrush.ui.Screen.BattleArenaScreen
+import org.TheIza.fortrush.data.matchmaking.defaultMatchDeck
+import org.TheIza.fortrush.data.matchmaking.LocalDeckStore
 import org.TheIza.fortrush.ui.Screen.ArenaTowerKind
 import org.TheIza.fortrush.ui.Screen.ArenaTowerPlacement
 import org.TheIza.fortrush.ui.components.FortRushBottomBar
@@ -51,16 +84,21 @@ import org.TheIza.fortrush.ui.components.NicknameDialog
 import org.TheIza.fortrush.ui.theme.FortRushTheme
 import org.TheIza.fortrush.R
 
-enum class MainDestination { CARDS, HOME, PROFILE, MATCHMAKING }
+enum class MainDestination { CARDS, HOME, CHEST, PROFILE, MATCHMAKING, FRIENDS }
+
+private enum class BattleMode(val label: String) {
+    LOCAL("Local"), ONLINE("Online"), TRAINING("Modo solitario")
+}
 
 private fun buildTowerRejectionMessage(reason: String): String = when (reason) {
     "UNKNOWN_SLOT" -> "Ese hueco no pertenece a este mapa."
     "NOT_YOUR_SLOT" -> "Solo puedes construir en tus propios huecos."
     "NOT_YOUR_TOWER" -> "No puedes vender esa torre."
     "SLOT_OCCUPIED" -> "Ese hueco ya tiene una torre."
+    "CARD_NOT_IN_DECK" -> "Esa carta no pertenece al mazo de esta partida."
     "NOT_A_TOWER_CARD" -> "Esa carta no permite construir una torre."
-    "NOT_ENOUGH_COINS" -> "No tienes monedas suficientes para esa torre."
-    "ON_COOLDOWN" -> "Espera antes de construir otra torre."
+    "NOT_ENOUGH_COINS" -> "No tienes monedas suficientes para jugar esa carta."
+    "ON_COOLDOWN" -> "Espera a que la carta vuelva a estar disponible."
     "INVALID_STATE" -> "La partida no está en una fase que permita esa acción."
     "INVALID_POSITION" -> "Suelta la tropa sobre el camino en tu zona de despliegue."
     "NOT_A_TROOP_CARD" -> "Esa carta no permite desplegar tropas."
@@ -69,19 +107,47 @@ private fun buildTowerRejectionMessage(reason: String): String = when (reason) {
 }
 
 @Composable
-fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
+fun FortRushApp(
+    userId: String,
+    onSignOut: () -> Unit = {},
+    localNetworkPermissionGranted: Boolean = true,
+    localNetworkPermissionResult: Boolean? = null,
+    onRequestLocalNetworkPermission: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val deckStore = remember(context) { LocalDeckStore(context) }
+    var selectedDeck by remember(userId, deckStore) { mutableStateOf(deckStore.load(userId)) }
+    var activeDeck by remember(userId) { mutableStateOf(defaultMatchDeck) }
+    var onlineEnabled by rememberSaveable(userId) { mutableStateOf(false) }
+    var battleMode by remember(userId) { mutableStateOf(BattleMode.LOCAL) }
     val repository = remember { NicknameRepository() }
     val matchmakingRepository = remember { MatchmakingRepository() }
     var profile by remember(userId) { mutableStateOf<NicknameProfile?>(null) }
     var isLoading by remember(userId) { mutableStateOf(true) }
     var loadError by remember(userId) { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
-    var userCoins by remember { mutableIntStateOf(0) }
+    val chestStore = remember(context, userId) { OfflineChestStore(context, userId) }
+    val progressionMutex = remember(userId) { Mutex() }
+    var userCoins by remember(userId) { mutableIntStateOf(chestStore.current()?.coins ?: 0) }
+    var progression by remember(userId) { mutableStateOf(chestStore.current()) }
+    var cachedCards by remember(userId) { mutableStateOf(chestStore.current()?.cards.orEmpty()) }
+    val progressionPreferences = remember(context) { context.getSharedPreferences("fort_rush_progression", 0) }
+    val cardProgress = cachedCards
+    val cardLevels = cardProgress.mapValues { (_, card) -> card.level }.filterValues { it > 1 }
+    var progressionAction by remember(userId) { mutableStateOf<String?>(null) }
+    var progressionError by remember(userId) { mutableStateOf<String?>(null) }
+    var chestLoot by remember(userId) { mutableStateOf<List<String>>(emptyList()) }
+    var chestOpeningId by remember(userId) { mutableLongStateOf(0L) }
+    var showDailyGift by remember(userId) { mutableStateOf(false) }
+    var foregroundVisits by remember { mutableIntStateOf(0) }
+    var matchFriend by remember(userId) { mutableStateOf<Friend?>(null) }
     var destination by rememberSaveable(userId) { mutableStateOf(MainDestination.HOME) }
     var showNicknameDialog by remember { mutableStateOf(false) }
     var showCooldownDialog by remember { mutableStateOf(false) }
     var matchmakingConnection by remember { mutableStateOf<MatchmakingConnection?>(null) }
-    var matchmakingRetryPending by remember { mutableStateOf(false) }
+    var onlineAttempt by remember { mutableIntStateOf(0) }
+    var onlineMatchId by remember(userId) { mutableStateOf<String?>(null) }
+    var retryOnlineAt by remember { mutableStateOf<Long?>(null) }
     var matchmakingStage by remember { mutableStateOf(MatchmakingStage.SEARCHING) }
     var queuePosition by remember { mutableIntStateOf(0) }
     var opponentNickname by remember { mutableStateOf<String?>(null) }
@@ -94,19 +160,192 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
     var pendingTowerActions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pendingTroopActions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var towerBuildError by remember { mutableStateOf<String?>(null) }
-    var localBotDebug by rememberSaveable(userId) { mutableStateOf(false) }
+    var trainingSession by remember(userId) { mutableStateOf<LanTrainingSession?>(null) }
+    var lanPaused by remember { mutableStateOf(false) }
+    var reconnectDeadline by remember { mutableStateOf<Long?>(null) }
+    var snapshotReceivedAt by remember { mutableStateOf<Long?>(null) }
     var countdown by remember { mutableIntStateOf(0) }
     var matchmakingError by remember { mutableStateOf<String?>(null) }
-    var cancelWhenConnected by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val currentProfile by rememberUpdatedState(profile)
 
-    fun startMatchmaking() {
-        matchmakingRetryPending = false
-        localBotDebug = false
+    var showLongSearchNotice by remember { mutableStateOf(false) }
+    var localNetworkAvailable by remember { mutableStateOf(false) }
+    var incompatibleLocalPeerSeen by remember { mutableStateOf(false) }
+    var waitingForLocalPermission by remember { mutableStateOf(false) }
+    var lanMatchmakingRepository by remember(userId) { mutableStateOf<LanMatchmakingRepository?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(userId, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    lanMatchmakingRepository?.foregroundChanged(true)
+                    foregroundVisits++
+                }
+                Lifecycle.Event.ON_STOP -> lanMatchmakingRepository?.foregroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            lanMatchmakingRepository?.close()
+            trainingSession?.close()
+            onlineAttempt++
+            matchmakingConnection?.close()
+        }
+    }
+    fun handleBattleEvent(event: LanMatchmakingEvent) {
+        when (event) {
+            is LanMatchmakingEvent.Searching -> {
+                matchmakingStage = MatchmakingStage.SEARCHING
+                queuePosition = 0
+                showLongSearchNotice = event.elapsedSeconds >= 30
+                localNetworkAvailable = event.networkAvailable
+                incompatibleLocalPeerSeen = event.incompatiblePeerSeen
+            }
+            is LanMatchmakingEvent.Matched -> {
+                opponentNickname = event.opponentNickname
+                opponentNumber = event.playerNumber
+                matchmakingStage = MatchmakingStage.CONFIRMING
+            }
+            is LanMatchmakingEvent.Countdown -> {
+                countdown = event.seconds
+                matchmakingStage = MatchmakingStage.COUNTDOWN
+            }
+            is LanMatchmakingEvent.Battle -> {
+                sharedMap = event.map
+                if (matchEconomy != event.economy) matchEconomy = event.economy
+                if (gameState?.towers != event.snapshot.towers) towerPlacements = arenaTowers(event.snapshot, event.map)
+                gameState = event.snapshot
+                snapshotReceivedAt = event.receivedAtMs
+                if (!event.paused) reconnectDeadline = null
+                matchResult = event.snapshot.result
+                lanPaused = event.paused && event.snapshot.result == null
+                matchmakingStage = MatchmakingStage.STARTED
+            }
+            is LanMatchmakingEvent.Receipt -> {
+                pendingTowerActions = pendingTowerActions - event.actionId
+                pendingTroopActions = pendingTroopActions - event.actionId
+                towerBuildError = event.reason?.let(::buildTowerRejectionMessage)
+            }
+            is LanMatchmakingEvent.Reconnecting -> {
+                reconnectDeadline = event.deadlineMs
+                lanPaused = true
+                pendingTowerActions = emptyMap()
+                pendingTroopActions = emptyMap()
+            }
+            LanMatchmakingEvent.Paused -> {
+                lanPaused = true
+                pendingTowerActions = emptyMap()
+                pendingTroopActions = emptyMap()
+            }
+            LanMatchmakingEvent.BattleCancelled -> {
+                lanMatchmakingRepository?.close()
+                lanMatchmakingRepository = null
+                lanPaused = false
+                sharedMap = null
+                matchmakingError = "Se perdió la conexión local. La partida se ha cancelado."
+                matchmakingStage = MatchmakingStage.ERROR
+            }
+            is LanMatchmakingEvent.Failure -> {
+                lanMatchmakingRepository?.close()
+                lanMatchmakingRepository = null
+                matchmakingError = event.message
+                matchmakingStage = MatchmakingStage.ERROR
+            }
+            LanMatchmakingEvent.Cancelled -> {
+                lanMatchmakingRepository?.close()
+                lanMatchmakingRepository = null
+                destination = MainDestination.HOME
+            }
+        }
+    }
+
+    fun startLanSession() {
+        val nickname = profile?.nickname ?: run {
+            matchmakingStage = MatchmakingStage.ERROR
+            matchmakingError = "No se pudo cargar tu apodo. Vuelve a Inicio e inténtalo otra vez."
+            return
+        }
+        lanMatchmakingRepository?.close()
+        lateinit var lan: LanMatchmakingRepository
+        activeDeck = selectedDeck.toList()
+        lan = LanMatchmakingRepository(context, userId, nickname, activeDeck, cardLevels, matchFriend?.id?.let(::lanAccountKey)) { event ->
+            scope.launch {
+                if (lanMatchmakingRepository !== lan) return@launch
+                handleBattleEvent(event)
+            }
+        }
+        lanMatchmakingRepository = lan
+        lan.start()
+    }
+
+    fun startLanMatchmaking(friend: Friend? = null) {
+        matchFriend = friend
+        battleMode = BattleMode.LOCAL
+        Log.i("FortRushLAN", "Jugar transport=LAN build=lan-estabilidad-1 permission=$localNetworkPermissionGranted")
+        trainingSession?.close()
+        trainingSession = null
+        lanPaused = false
+        reconnectDeadline = null
+        snapshotReceivedAt = null
         matchmakingStage = MatchmakingStage.SEARCHING
         matchmakingError = null
-        cancelWhenConnected = false
+        queuePosition = 0
+        opponentNickname = null
+        sharedMap = null
+        matchEconomy = null
+        towerPlacements = emptyList()
+        pendingTowerActions = emptyMap()
+        towerBuildError = null
+        countdown = 0
+        showLongSearchNotice = false
+        localNetworkAvailable = false
+        incompatibleLocalPeerSeen = false
+        destination = MainDestination.MATCHMAKING
+        if (localNetworkPermissionGranted) startLanSession()
+        else waitingForLocalPermission = true.also { onRequestLocalNetworkPermission() }
+    }
+
+    LaunchedEffect(localNetworkPermissionResult, waitingForLocalPermission) {
+        if (waitingForLocalPermission && localNetworkPermissionResult != null) {
+            waitingForLocalPermission = false
+            if (localNetworkPermissionResult) startLanSession()
+            else {
+                matchmakingStage = MatchmakingStage.ERROR
+                matchmakingError = "FortRush necesita permiso para buscar al otro jugador en la red local. Actívalo en Ajustes de Android y vuelve a intentarlo."
+            }
+        }
+    }
+
+    fun cancelMatchmaking() {
+        waitingForLocalPermission = false
+        lanMatchmakingRepository?.close()
+        lanMatchmakingRepository = null
+        onlineAttempt++
+        onlineMatchId = null
+        retryOnlineAt = null
+        matchmakingConnection?.close()
+        matchmakingConnection = null
+        destination = if (matchFriend == null) MainDestination.HOME else MainDestination.FRIENDS
+        matchFriend = null
+    }
+
+    fun resetOnlineSearch() {
+        battleMode = BattleMode.ONLINE
+        matchmakingConnection?.close()
+        matchmakingConnection = null
+        onlineMatchId = null
+        retryOnlineAt = null
+        activeDeck = selectedDeck.toList()
+        trainingSession?.close()
+        trainingSession = null
+        lanPaused = false
+        reconnectDeadline = null
+        snapshotReceivedAt = null
+        matchmakingStage = MatchmakingStage.SEARCHING
+        matchmakingError = null
         queuePosition = 0
         opponentNickname = null
         sharedMap = null
@@ -119,16 +358,52 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
         towerBuildError = null
         countdown = 0
         destination = MainDestination.MATCHMAKING
+    }
+
+    fun applyOnlineSnapshot(event: MatchmakingEvent.Started) {
+        onlineMatchId = event.matchId
+        retryOnlineAt = null
+        reconnectDeadline = null
+        lanPaused = false
+        snapshotReceivedAt = SystemClock.elapsedRealtime()
+        sharedMap = event.map
+        matchEconomy = event.economy
+        gameState = event.state
+        matchResult = event.state.result
+        towerPlacements = arenaTowers(event.state, event.map)
+        pendingTowerActions = emptyMap()
+        pendingTroopActions = emptyMap()
+        towerBuildError = null
+        matchmakingStage = MatchmakingStage.STARTED
+    }
+
+    fun retryOnlineConnection() {
+        matchmakingConnection?.close()
+        matchmakingConnection = null
+        if (reconnectDeadline == null) {
+            reconnectDeadline = SystemClock.elapsedRealtime() + 30_000L
+        }
+        lanPaused = true
+        pendingTowerActions = emptyMap()
+        pendingTroopActions = emptyMap()
+        retryOnlineAt = SystemClock.elapsedRealtime() + 1_000L
+    }
+
+    fun openOnlineConnection(resumeMatchId: String? = null) {
+        val attempt = ++onlineAttempt
         matchmakingRepository.connect(
+            deck = activeDeck,
+            resumeMatchId = resumeMatchId,
+            targetUid = matchFriend?.id,
             onConnected = {
-                matchmakingConnection = it
-                if (cancelWhenConnected) {
-                    cancelWhenConnected = false
-                    it.cancelSearch()
+                scope.launch {
+                    if (onlineAttempt == attempt) matchmakingConnection = it
+                    else it.close()
                 }
             },
             onEvent = { event ->
                 scope.launch {
+                    if (onlineAttempt != attempt) return@launch
                     when (event) {
                         is MatchmakingEvent.Waiting -> { matchmakingStage = MatchmakingStage.SEARCHING; queuePosition = event.position }
                         is MatchmakingEvent.Found -> {
@@ -139,18 +414,29 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                         }
                         is MatchmakingEvent.Countdown -> { countdown = event.seconds; matchmakingStage = MatchmakingStage.COUNTDOWN }
                         is MatchmakingEvent.Started -> {
-                            sharedMap = event.map
-                            matchEconomy = event.economy
-                            gameState = event.state
-                            matchResult = event.state.result
-                            towerPlacements = arenaTowers(event.state, event.map)
-                            pendingTowerActions = emptyMap()
-                            pendingTroopActions = emptyMap()
-                            towerBuildError = null
-                            matchmakingStage = MatchmakingStage.STARTED
+                            applyOnlineSnapshot(event)
+                        }
+                        is MatchmakingEvent.Resumed -> {
+                            opponentNumber = event.playerNumber
+                            opponentNickname = event.opponentNickname
+                            applyOnlineSnapshot(event.match)
+                        }
+                        is MatchmakingEvent.ResumeRejected -> {
+                            if (event.code == "RESULT_PENDING") retryOnlineConnection()
+                            else {
+                                onlineMatchId = null
+                                retryOnlineAt = null
+                                reconnectDeadline = null
+                                lanPaused = false
+                                matchmakingStage = MatchmakingStage.ERROR
+                                matchmakingError = if (event.code == "CONNECTION_REPLACED") {
+                                    "Esta partida se abrió en otro dispositivo."
+                                } else "El servidor ya no tiene disponible esta partida."
+                            }
                         }
                         is MatchmakingEvent.GameState -> {
-                            if (gameState == null || event.state.sequence >= gameState!!.sequence) {
+                            if (gameState == null || event.state.sequence > gameState!!.sequence) {
+                                snapshotReceivedAt = SystemClock.elapsedRealtime()
                                 gameState = event.state
                                 sharedMap?.let { towerPlacements = arenaTowers(event.state, it) }
                                 matchEconomy = event.economy
@@ -168,11 +454,7 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                             val slotIndex = sharedMap?.slotMetadata
                                 ?.firstOrNull { it.id == event.slotId }
                                 ?.slotIndex
-                            val kind = when (event.card) {
-                                MatchTowerCard.ARROW_TOWER.wireId -> ArenaTowerKind.ARROW
-                                MatchTowerCard.CANNON_TOWER.wireId -> ArenaTowerKind.CANNON
-                                else -> null
-                            }
+                            val kind = ArenaTowerKind.entries.firstOrNull { it.card.wireId == event.card }
                             pendingTowerActions = pendingTowerActions - event.actionId
                             if (slotIndex == null || kind == null) {
                                 towerBuildError = "El servidor confirmó una torre en un hueco que no está en este mapa."
@@ -215,6 +497,13 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                             }
                         }
                         is MatchmakingEvent.Failure -> {
+                            if (matchResult != null) return@launch
+                            if (onlineMatchId != null) {
+                                retryOnlineConnection()
+                                return@launch
+                            }
+                            matchmakingConnection?.close()
+                            matchmakingConnection = null
                             matchmakingStage = MatchmakingStage.ERROR
                             matchmakingError = event.message
                         }
@@ -224,46 +513,86 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
         )
     }
 
-    fun startDebugBotMatch() {
+    fun startOnlineMatchmaking(friend: Friend? = null) {
+        matchFriend = friend
+        resetOnlineSearch()
+        openOnlineConnection()
+    }
+    LaunchedEffect(retryOnlineAt) {
+        val retryAt = retryOnlineAt ?: return@LaunchedEffect
+        delay((retryAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        val matchId = onlineMatchId ?: return@LaunchedEffect
+        retryOnlineAt = null
+        openOnlineConnection(matchId)
+    }
+    LaunchedEffect(reconnectDeadline, battleMode) {
+        val deadline = reconnectDeadline ?: return@LaunchedEffect
+        if (battleMode != BattleMode.ONLINE) return@LaunchedEffect
+        // The server owns the 30-second window. Keep trying briefly to fetch the
+        // final result when its outcome also depends on the other player's deadline.
+        delay((deadline + 35_000L - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        onlineAttempt++
         matchmakingConnection?.close()
         matchmakingConnection = null
-        cancelWhenConnected = false
-        localBotDebug = true
-        matchmakingStage = MatchmakingStage.STARTED
-        queuePosition = 0
-        opponentNickname = "BOT · PRUEBA VISUAL"
-        opponentNumber = 1
-        sharedMap = createDebugBotMap()
-        val now = System.currentTimeMillis()
-        matchEconomy = MatchEconomySnapshot(150, 5, now, now, 0)
-        gameState = null
-        matchResult = null
-        towerPlacements = emptyList()
-        pendingTowerActions = emptyMap()
-        towerBuildError = null
-        countdown = 0
-        matchmakingError = null
-        destination = MainDestination.MATCHMAKING
+        retryOnlineAt = null
+        reconnectDeadline = null
+        lanPaused = false
+        matchmakingStage = MatchmakingStage.ERROR
+        matchmakingError = "No se pudo recuperar el resultado. Comprueba Internet e inténtalo de nuevo."
     }
 
-    fun exitDebugBotMatch() {
-        localBotDebug = false
-        matchmakingStage = MatchmakingStage.SEARCHING
+    fun retryOnlineFromError() {
+        if (onlineMatchId != null) {
+            matchmakingStage = MatchmakingStage.STARTED
+            retryOnlineConnection()
+        } else {
+            startOnlineMatchmaking(matchFriend)
+        }
+    }
+
+    BackHandler(enabled = destination == MainDestination.FRIENDS) {
+        destination = MainDestination.HOME
+    }
+
+    BackHandler(enabled = battleMode != BattleMode.TRAINING && destination == MainDestination.MATCHMAKING) {
+        if (matchmakingStage in setOf(MatchmakingStage.SEARCHING, MatchmakingStage.ERROR, MatchmakingStage.PREPARED)) cancelMatchmaking()
+    }
+    fun startTraining() {
+        matchFriend = null
+        battleMode = BattleMode.TRAINING
+        lanMatchmakingRepository?.close()
+        lanMatchmakingRepository = null
+        trainingSession?.close()
+        matchmakingConnection?.close()
+        matchmakingConnection = null
+        matchmakingStage = MatchmakingStage.CONFIRMING
+        queuePosition = 0
+        opponentNickname = "Enemigo bot"
+        opponentNumber = 1
         sharedMap = null
         matchEconomy = null
         gameState = null
         matchResult = null
+        lanPaused = false
+        reconnectDeadline = null
+        snapshotReceivedAt = null
         towerPlacements = emptyList()
         pendingTowerActions = emptyMap()
+        pendingTroopActions = emptyMap()
         towerBuildError = null
-        opponentNickname = null
-        destination = MainDestination.HOME
+        countdown = 0
+        matchmakingError = null
+        destination = MainDestination.MATCHMAKING
+        lateinit var session: LanTrainingSession
+        activeDeck = selectedDeck.toList()
+        session = LanTrainingSession(context, scope, activeDeck, cardLevels) { event ->
+            scope.launch {
+                if (trainingSession === session) handleBattleEvent(event)
+            }
+        }
+        trainingSession = session
+        session.start()
     }
-
-    BackHandler(enabled = localBotDebug && destination == MainDestination.MATCHMAKING) {
-        exitDebugBotMatch()
-    }
-
     LaunchedEffect(matchmakingStage, sharedMap) {
         if (matchmakingStage == MatchmakingStage.LOADING_MAP && sharedMap != null) {
             // This UI has decoded and drawn the server geometry before acknowledging load.
@@ -272,102 +601,59 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
     }
 
     fun requestTowerBuild(card: MatchTowerCard, slotId: String): Boolean {
-        if (matchmakingStage != MatchmakingStage.STARTED) return false
-        if (localBotDebug) {
-            val map = sharedMap ?: return false
-            val metadata = map.slotMetadata.firstOrNull { it.id == slotId }
-            val slotOwner = metadata?.ownerPlayerNumber ?: when {
-                slotId.startsWith("p1-") || slotId.startsWith("player1-") -> 1
-                slotId.startsWith("p2-") || slotId.startsWith("player2-") -> 2
-                else -> null
-            }
-            val slotIndex = metadata?.slotIndex ?: slotId.substringAfterLast('-').toIntOrNull()
-            val slots = when (slotOwner) {
-                1 -> map.player1Slots
-                2 -> map.player2Slots
-                else -> return false
-            }
-            if (slotOwner != opponentNumber || slotIndex == null || slotIndex !in slots.indices ||
-                towerPlacements.any { it.slotId == slotId }) return false
-
-            val economy = matchEconomy ?: return false
-            val now = System.currentTimeMillis()
-            val elapsedSinceSnapshot = (now - economy.serverTimeMs).coerceAtLeast(0L)
-            val availableCoins = economy.coinsAfterElapsed(elapsedSinceSnapshot)
-            val towerCost = economy.balance?.towerCost(card) ?: card.cost
-            if (availableCoins < towerCost) return false
-
-            val towerKind = when (card) {
-                MatchTowerCard.ARROW_TOWER -> ArenaTowerKind.ARROW
-                MatchTowerCard.CANNON_TOWER -> ArenaTowerKind.CANNON
-            }
-            towerPlacements = towerPlacements + ArenaTowerPlacement(
-                ownerPlayerNumber = slotOwner,
-                slotIndex = slotIndex,
-                kind = towerKind,
-                slotId = slotId
-            )
-            matchEconomy = economy.copy(
-                serverTimeMs = now,
-                coinsSpent = economy.coinsSpent + towerCost,
-                coinsAtServerMs = (availableCoins - towerCost).coerceAtLeast(0)
-            )
-            towerBuildError = null
-            return true
-        }
-        val actionId = matchmakingConnection?.buildTower(card, slotId) ?: return false
+        if (matchmakingStage != MatchmakingStage.STARTED || lanPaused) return false
+        val lan = lanMatchmakingRepository
+        val training = trainingSession
+        val actionId = (if (training != null) training.action("build", card = card.wireId, slotId = slotId)
+            else if (lan != null) lan.battleAction("build", card = card.wireId, slotId = slotId)
+            else matchmakingConnection?.buildTower(card, slotId)) ?: return false
         pendingTowerActions = pendingTowerActions + (actionId to slotId)
         towerBuildError = null
         return true
     }
 
     fun requestTroopDeploy(card: MatchTroopCard, position: Float): Boolean {
-        if (matchmakingStage != MatchmakingStage.STARTED) return false
-        if (localBotDebug) {
-            val map = sharedMap ?: return false
-            val totalLength = map.pathTotalLength
-            val safeHalf = totalLength * 0.475f
-            val inOwnDeploymentZone = when (opponentNumber) {
-                1 -> position in 0f..safeHalf
-                2 -> position in (totalLength - safeHalf)..totalLength
-                else -> false
-            }
-            if (!inOwnDeploymentZone) return false
-
-            val economy = matchEconomy ?: return false
-            val now = System.currentTimeMillis()
-            val elapsedSinceSnapshot = (now - economy.serverTimeMs).coerceAtLeast(0L)
-            val availableCoins = economy.coinsAfterElapsed(elapsedSinceSnapshot)
-            val troopCost = economy.balance?.troopCost(card) ?: card.cost
-            if (availableCoins < troopCost) return false
-            matchEconomy = economy.copy(
-                serverTimeMs = now,
-                coinsSpent = economy.coinsSpent + troopCost,
-                coinsAtServerMs = (availableCoins - troopCost).coerceAtLeast(0)
-            )
-            towerBuildError = null
-            return true
-        }
-        if (gameState?.phase != "IN_MATCH") return false
-        val actionId = matchmakingConnection?.deployTroop(card, position) ?: return false
+        if (matchmakingStage != MatchmakingStage.STARTED || lanPaused) return false
+        val lan = lanMatchmakingRepository
+        val training = trainingSession
+        val actionId = (if (training != null) training.action("deploy", card = card.wireId, position = position)
+            else if (lan != null) lan.battleAction("deploy", card = card.wireId, position = position)
+            else matchmakingConnection?.deployTroop(card, position)) ?: return false
         pendingTroopActions = pendingTroopActions + (actionId to card.wireId)
         towerBuildError = null
         return true
     }
 
     fun requestTowerSale(slotId: String): Boolean {
-        if (matchmakingStage != MatchmakingStage.STARTED || localBotDebug || gameState?.phase != "IN_MATCH") return false
-        val actionId = matchmakingConnection?.sellTower(slotId) ?: return false
+        if (matchmakingStage != MatchmakingStage.STARTED || lanPaused || gameState?.phase != "IN_MATCH") return false
+        val lan = lanMatchmakingRepository
+        val training = trainingSession
+        val actionId = (if (training != null) training.action("sell", slotId = slotId)
+            else if (lan != null) lan.battleAction("sell", slotId = slotId)
+            else matchmakingConnection?.sellTower(slotId)) ?: return false
         pendingTowerActions = pendingTowerActions + (actionId to slotId)
         towerBuildError = null
         return true
     }
 
     fun surrender() {
-        if (matchmakingStage == MatchmakingStage.STARTED && !localBotDebug) matchmakingConnection?.surrender()
+        if (matchmakingStage != MatchmakingStage.STARTED || lanPaused) return
+        val lan = lanMatchmakingRepository
+        val training = trainingSession
+        if (training != null) training.action("surrender")
+        else if (lan != null) lan.battleAction("surrender") else matchmakingConnection?.surrender()
     }
 
     fun returnHomeAfterMatch() {
+        onlineAttempt++
+        onlineMatchId = null
+        retryOnlineAt = null
+        reconnectDeadline = null
+        trainingSession?.close()
+        trainingSession = null
+        lanMatchmakingRepository?.close()
+        lanMatchmakingRepository = null
+        lanPaused = false
         matchmakingConnection?.close()
         matchmakingConnection = null
         matchmakingStage = MatchmakingStage.SEARCHING
@@ -381,11 +667,171 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
         destination = MainDestination.HOME
     }
 
+    BackHandler(enabled = battleMode == BattleMode.TRAINING && destination == MainDestination.MATCHMAKING) {
+        returnHomeAfterMatch()
+    }
+
+    fun showProgression(value: ProfileProgression) {
+        progression = value
+        cachedCards = value.cards
+        userCoins = value.coins
+    }
+
+    fun applyProgression(value: ProfileProgression?) {
+        if (value != null) showProgression(chestStore.receive(value))
+    }
+
+    fun connected(): Boolean {
+        val manager = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        return manager.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    suspend fun synchronizeChests() {
+        for (requestId in chestStore.pending()) {
+            try {
+                val receipt = repository.progress("chest", requestId)
+                showProgression(chestStore.acknowledge(requestId, receipt.progression))
+            } catch (error: NicknameApiException) {
+                if (error.code != "CHEST_NOT_ENOUGH_COINS") throw error
+                val confirmed = requireNotNull(repository.loadProfile().progression)
+                showProgression(chestStore.acknowledge(requestId, confirmed))
+                progressionError = "Tu saldo cambió en otro dispositivo. Se ha deshecho el cofre que no pudo confirmarse."
+            }
+        }
+    }
+
+    var networkOnline by remember(userId) { mutableStateOf(false) }
+    DisposableEffect(context, userId) {
+        val manager = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) {
+                val online = capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                scope.launch { networkOnline = online }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                scope.launch { networkOnline = false }
+            }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        onDispose { manager.unregisterNetworkCallback(callback) }
+    }
+
+    LaunchedEffect(userId, foregroundVisits, destination, profile?.nickname, networkOnline) {
+        if (profile?.nickname == null || !connected()) return@LaunchedEffect
+        progressionMutex.withLock {
+            try {
+                synchronizeChests()
+                if (progression == null) applyProgression(repository.loadProfile().progression)
+                chestStore.tickets(repository.loadOfflineChests())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Pending purchases remain on disk and retry on the next visit.
+            }
+        }
+    }
+
+    fun runProgression(action: String, card: String? = null, expectedCopies: Int? = null) {
+        if (progressionAction != null) return
+        progressionAction = action
+        progressionError = null
+        if (action == "chest") {
+            try {
+                val receipt = chestStore.open()
+                showProgression(receipt.progression)
+                chestLoot = receipt.loot
+                chestOpeningId++
+                scope.launch {
+                    progressionMutex.withLock {
+                        try {
+                            if (connected()) {
+                                synchronizeChests()
+                                chestStore.tickets(repository.loadOfflineChests())
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // The persisted purchase will be sent again with its original ID.
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                progressionError = error.message ?: "No se pudo abrir el cofre."
+            } finally {
+                progressionAction = null
+            }
+            return
+        }
+        scope.launch {
+          progressionMutex.withLock {
+            val key = "$userId/$action/${card.orEmpty()}"
+            try {
+                if (chestStore.pending().isNotEmpty()) synchronizeChests()
+                if (action == "refresh") {
+                    applyProgression(requireNotNull(repository.loadProfile().progression) {
+                        "El servidor no pudo cargar los regalos ni los cofres."
+                    })
+                } else {
+                    val requestId = progressionPreferences.getString(key, null) ?: UUID.randomUUID().toString().also {
+                        progressionPreferences.edit().putString(key, it).commit()
+                    }
+                    val receipt = repository.progress(action, requestId, card, expectedCopies)
+                    progressionPreferences.edit().remove(key).apply()
+                    applyProgression(receipt.progression)
+                    if (action == "chest") chestLoot = receipt.loot
+                    if (action == "daily") showDailyGift = false
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                progressionError = progressionErrorMessage(error)
+                if (error is NicknameApiException && error.code in setOf(
+                        "DAILY_ALREADY_CLAIMED", "UPGRADE_COST_CHANGED", "CARD_NOT_ENOUGH_COPIES", "CARD_MAX_LEVEL"
+                    )) {
+                    try {
+                        applyProgression(repository.loadProfile().progression)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // Keep the server message and allow retrying the refresh.
+                    }
+                }
+            } finally {
+                progressionAction = null
+            }
+          }
+        }
+    }
+
+    LaunchedEffect(destination, foregroundVisits) {
+        if (destination != MainDestination.HOME) return@LaunchedEffect
+        val lastDate = progression?.daily?.date ?: return@LaunchedEffect
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date())
+        if (lastDate != today) runProgression("refresh")
+    }
+
+    LaunchedEffect(destination, progression?.daily, profile?.nickname, showNicknameDialog) {
+        val daily = progression?.daily ?: return@LaunchedEffect
+        if (destination != MainDestination.HOME || profile?.nickname.isNullOrBlank() ||
+            showNicknameDialog || !daily.available) return@LaunchedEffect
+        val key = "$userId/dailyShown"
+        if (progressionPreferences.getString(key, null) != daily.date) {
+            progressionPreferences.edit().putString(key, daily.date).apply()
+            showDailyGift = true
+        }
+    }
+
     LaunchedEffect(userId, refreshKey) {
         isLoading = true
         loadError = null
         try {
             val loadedProfile = repository.loadProfile()
+            applyProgression(loadedProfile.progression)
             val nicknameFromFirestore = currentProfile?.nickname
             // A late API response with an empty profile must not overwrite a nickname
             // already observed in the authenticated user's Firestore document.
@@ -395,7 +841,7 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                 loadedProfile
             }
         } catch (error: Exception) {
-            loadError = error.message ?: "No se pudo cargar tu perfil."
+            if (currentProfile?.nickname.isNullOrBlank()) loadError = error.message ?: "No se pudo cargar tu perfil."
         } finally {
             isLoading = false
         }
@@ -405,9 +851,21 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
         val registration = FirebaseFirestore.getInstance().collection("Usuarios").document(userId)
             .addSnapshotListener { snapshot, _ ->
                 if (snapshot != null && snapshot.exists()) {
-                    userCoins = snapshot.getLong("monedas")?.toInt() ?: 0
+                    if (chestStore.pending().isEmpty() && (!snapshot.metadata.isFromCache || progression == null)) {
+                        userCoins = snapshot.getLong("monedas")?.toInt() ?: 0
+                        cachedCards = snapshot.getString("progresoCartas")?.let {
+                            runCatching { JSONObject(it).cardProgress() }.getOrNull()
+                        }.orEmpty()
+                        progression?.let { current ->
+                            applyProgression(current.copy(coins = userCoins, cards = cachedCards))
+                        }
+                    }
                     val nickname = snapshot.getString("apodo")?.takeIf(String::isNotBlank)
                     val current = currentProfile
+                    if (nickname != null) {
+                        loadError = null
+                        isLoading = false
+                    }
                     if (nickname != null && current?.nickname != nickname) {
                         profile = current?.copy(
                             nickname = nickname,
@@ -446,17 +904,50 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                     title = "¡Hola, guerrero! ¿Cuál es tu apodo?",
                     repository = repository,
                     dismissible = false,
-                    onSaved = { profile = it; showNicknameDialog = false }
+                    onSaved = { profile = it; applyProgression(it.progression); showNicknameDialog = false }
                 )
             }
             else -> {
                 when (destination) {
-                    MainDestination.CARDS -> CardsScreen(coins = userCoins)
+                    MainDestination.CARDS -> CardsScreen(
+                        coins = userCoins, deck = selectedDeck, onSaveDeck = { next ->
+                            deckStore.save(userId, next)
+                            selectedDeck = next.toList()
+                        },
+                        progress = cardProgress,
+                        upgradeCosts = progression?.upgradeCosts ?: defaultUpgradeCosts,
+                        upgradeBusy = progressionAction != null,
+                        upgradeError = progressionError,
+                        onUpgrade = if (progression != null) { card, copies -> runProgression("upgrade", card, copies) } else null
+                    )
+                    MainDestination.CHEST -> ChestScreen(
+                        coins = userCoins,
+                        price = progression?.chestCost,
+                        busy = progressionAction != null,
+                        loot = chestLoot,
+                        openingId = chestOpeningId,
+                        error = progressionError,
+                        onOpen = { runProgression(if (progression == null) "refresh" else "chest") }
+                    )
                     MainDestination.HOME -> HomeScreen(
                         userName = profile!!.nickname!!,
                         coins = userCoins,
-                        onAttackClick = ::startMatchmaking,
-                        onDebugBotClick = ::startDebugBotMatch
+                        onAttackClick = { if (onlineEnabled) startOnlineMatchmaking() else startLanMatchmaking() },
+                        onFriendsClick = { destination = MainDestination.FRIENDS },
+                        onTrainingClick = ::startTraining,
+                        onlineEnabled = onlineEnabled,
+                        onOnlineChanged = { onlineEnabled = it },
+                        onDailyGiftClick = if (progression?.daily?.available == true) {
+                            { progressionError = null; showDailyGift = true }
+                        } else null
+                    )
+                    MainDestination.FRIENDS -> FriendsScreen(
+                        userId = userId,
+                        repository = repository,
+                        onBack = { destination = MainDestination.HOME },
+                        onPlay = { friend, online ->
+                            if (online) startOnlineMatchmaking(friend) else startLanMatchmaking(friend)
+                        }
                     )
                     MainDestination.PROFILE -> ProfileScreen(
                         userName = profile!!.nickname!!,
@@ -466,6 +957,7 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                                 try {
                                     val latest = repository.loadProfile()
                                     profile = latest
+                                    applyProgression(latest.progression)
                                     if (latest.changeRemainingMs > 0) showCooldownDialog = true
                                     else showNicknameDialog = true
                                 } catch (error: Exception) {
@@ -480,6 +972,8 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                         if (matchmakingStage == MatchmakingStage.STARTED && arenaMap != null) {
                             BattleArenaScreen(
                                 map = arenaMap,
+                                deck = activeDeck,
+                                modeLabel = battleMode.label,
                                 playerNumber = opponentNumber,
                                 opponentNickname = opponentNickname.orEmpty(),
                                 gameState = gameState,
@@ -488,16 +982,19 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                                 towerPlacements = towerPlacements,
                                 pendingSlotIds = pendingTowerActions.values.toSet(),
                                 buildError = towerBuildError,
-                                isMatchActive = gameState?.phase == "IN_MATCH" || localBotDebug,
+                                isMatchActive = (gameState?.phase == "IN_MATCH" && !lanPaused),
+                                lanPaused = lanPaused,
+                                reconnectDeadline = reconnectDeadline,
+                                onlineReconnect = battleMode == BattleMode.ONLINE,
+                                snapshotReceivedAt = snapshotReceivedAt,
+                                rewardsEnabled = battleMode == BattleMode.ONLINE,
                                 onBuildTower = ::requestTowerBuild,
                                 onDeployTroop = ::requestTroopDeploy,
                                 onSellTower = ::requestTowerSale,
                                 onSurrender = ::surrender,
                                 onReturnHome = ::returnHomeAfterMatch,
                                 pendingTroopCards = pendingTroopActions.values.toSet(),
-                                onClearBuildError = { towerBuildError = null },
-                                isDebugBotMode = localBotDebug,
-                                onExitDebug = if (localBotDebug) ::exitDebugBotMatch else null
+                                onClearBuildError = { towerBuildError = null }
                             )
                         } else {
                             MatchmakingScreen(
@@ -509,39 +1006,35 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                                 map = arenaMap,
                                 countdown = countdown,
                                 errorMessage = matchmakingError,
-                                onCancel = {
-                                    val activeConnection = matchmakingConnection
-                                    if (activeConnection == null) cancelWhenConnected = true else activeConnection.cancelSearch()
+                                showLongSearchNotice = showLongSearchNotice,
+                                localNetworkAvailable = localNetworkAvailable,
+                                incompatiblePeerSeen = incompatibleLocalPeerSeen,
+                                onCancel = ::cancelMatchmaking,
+                                training = battleMode == BattleMode.TRAINING,
+                                online = battleMode == BattleMode.ONLINE,
+                                friendNickname = matchFriend?.nickname,
+                                onRetry = when (battleMode) {
+                                    BattleMode.LOCAL -> { { startLanMatchmaking(matchFriend) } }
+                                    BattleMode.ONLINE -> ::retryOnlineFromError
+                                    BattleMode.TRAINING -> ::startTraining
                                 },
-                                onRetry = {
-                                    if (!matchmakingRetryPending) {
-                                        val previousConnection = matchmakingConnection
-                                        matchmakingConnection = null
-                                        if (previousConnection == null) {
-                                            startMatchmaking()
-                                        } else {
-                                            matchmakingRetryPending = true
-                                            matchmakingError = "Cerrando la conexión anterior…"
-                                            scope.launch {
-                                                val closed = previousConnection.closeAndWait()
-                                                matchmakingRetryPending = false
-                                                if (destination == MainDestination.MATCHMAKING) {
-                                                    if (closed) startMatchmaking()
-                                                    else {
-                                                        matchmakingStage = MatchmakingStage.ERROR
-                                                        matchmakingError = "No se pudo cerrar la conexión anterior. Cierra FortRush por completo y vuelve a abrirlo."
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                onReturnHome = ::cancelMatchmaking
                             )
                         }
                     }
                 }
                 if (destination != MainDestination.MATCHMAKING) {
-                    FortRushBottomBar(selected = destination, onSelected = { destination = it }, modifier = Modifier.align(Alignment.BottomCenter))
+                    FortRushBottomBar(selected = destination, onSelected = {
+                        if (destination != it) {
+                            progressionError = null
+                            destination = it
+                        }
+                    }, modifier = Modifier.align(Alignment.BottomCenter))
+                }
+                val daily = progression?.daily
+                if (destination == MainDestination.HOME && showDailyGift && daily?.available == true && !showNicknameDialog) {
+                    DailyGiftDialog(daily, progressionAction != null, progressionError,
+                        onClaim = { runProgression("daily") }, onDismiss = { showDailyGift = false })
                 }
                 if (showNicknameDialog && profile != null) {
                     NicknameDialog(
@@ -549,7 +1042,7 @@ fun FortRushApp(userId: String, onSignOut: () -> Unit = {}) {
                         repository = repository,
                         dismissible = true,
                         onDismiss = { showNicknameDialog = false },
-                        onSaved = { profile = it; showNicknameDialog = false }
+                        onSaved = { profile = it; applyProgression(it.progression); showNicknameDialog = false }
                     )
                 }
                 if (showCooldownDialog) {
@@ -569,6 +1062,8 @@ private fun arenaTowers(state: MatchGameSnapshot, map: MatchMap): List<ArenaTowe
         val kind = when (tower.card) {
             MatchTowerCard.ARROW_TOWER.wireId -> ArenaTowerKind.ARROW
             MatchTowerCard.CANNON_TOWER.wireId -> ArenaTowerKind.CANNON
+            MatchTowerCard.FROST_TOWER.wireId -> ArenaTowerKind.FROST
+            MatchTowerCard.BALLISTA_TOWER.wireId -> ArenaTowerKind.BALLISTA
             else -> return@mapNotNull null
         }
         ArenaTowerPlacement(tower.ownerPlayerNumber, slot.slotIndex, kind, tower.slotId)

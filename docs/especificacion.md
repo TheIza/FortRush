@@ -9,7 +9,7 @@ Especificación de trabajo consolidada el 23 de noviembre de 2026 para la entreg
 - Cloudflare en plan gratuito para el servidor. Firebase en plan gratuito para identidad y datos duraderos. Sin activar facturación.
 - Servidor autoritativo que valida acciones, simula combate y decide el resultado.
 - Mapa compartido con camino continuo, sinuoso y simétrico mediante giro de 180 grados. Cada jugador ve su base abajo.
-- Siete huecos de torre por jugador. Balance ajustable tras las pruebas.
+- Cuatro o cinco huecos de torre por jugador según la semilla. Ambos lados tienen la misma cantidad. Balance ajustable tras las pruebas.
 - Torres indestructibles por el enemigo en la primera versión.
 - Duración normal de cuatro minutos, seguida de resolución de muerte súbita según las reglas que se terminen de confirmar.
 - La planificación original v0.8 conserva los requisitos de entrega, estilo medieval cartoon y documentación del uso de IA. Las decisiones explícitas de este documento prevalecen sobre los valores anteriores.
@@ -48,11 +48,11 @@ Espadachines y Escuderos atacan una vez por segundo también contra otras tropas
 
 ### Defensa del escudero
 
-- Cada impacto de flecha tiene un 10 % de probabilidad de reducir su daño un 30 %.
+- El escudo reduce un 30 % el daño de cada impacto de flecha.
 - Cada impacto de espada tiene un 3 % de probabilidad de reducir su daño un 30 %.
 - Los cañonazos hacen daño completo.
-- Ejemplo confirmado, un impacto de 10 causa 7 cuando se activa la reducción.
-- El servidor resuelve la probabilidad. El daño y la vida conservan decimales internamente y la vida se muestra redondeada en pantalla. Por ejemplo, una flecha de 8 causa 5,6 si se activa la reducción. Para permitir pruebas reproducibles, la simulación recibirá una fuente aleatoria controlada por el servidor.
+- Una flecha de 8 causa 5,6 de daño al escudero.
+- El anfitrión calcula el daño y resuelve la probabilidad de la defensa de espada. El daño y la vida conservan decimales internamente. La vida se muestra redondeada en pantalla.
 
 ### Despliegue de tropas
 
@@ -83,8 +83,8 @@ Las flechas y balas aplican el daño al impactar. Si el objetivo muere durante e
 
 ## Estructuras confirmadas
 
-- Muro con 500 de vida inicial.
-- Castillo con 400 de vida inicial.
+- Muro con 250 de vida inicial.
+- Castillo con 200 de vida inicial.
 - El muro destruido no se repara.
 
 ## Registro de decisiones cerradas
@@ -220,12 +220,12 @@ Completar y comprobar cada fila antes de continuar con sus dependencias. Las tar
 | 04 | Comprobar viabilidad gratuita de servidor y simulación | Prueba mínima de WebSocket, temporizadores y coste medido o estimado con hipótesis explícitas |
 | 05 | Consolidar balance y contrato de mensajes | Servidor entrega configuración y versión a clientes, parámetros sin duplicación de autoridad |
 | 06 | Verificar creación de partida con dos identidades distintas | Una partida con ID y dos jugadores, rechazo de identidad duplicada |
-| 07 | Adaptar y validar mapa y siete huecos por lado | Camino conectado, sin cruces ni salida del tablero, huecos válidos y simétricos, respaldo válido |
+| 07 | Adaptar y validar mapa y huecos por lado | Camino conectado, sin cruces ni salida del tablero, huecos válidos y simétricos, respaldo válido |
 | 08 | Verificar cola y cancelación | Dos jugadores se emparejan por llegada, tercero espera, cancelar elimina solo al solicitante |
 | 09 | Sincronizar carga y cuenta atrás | Ambos comparten geometría y comienzo, controles bloqueados, fallo de carga devuelve rival a su posición |
 | 10 | Desplegar Espadachines desde cliente con validación | Cobro de 45 una vez, tres unidades, cooldown de 3 segundos, posiciones inválidas rechazadas |
 | 11 | Implementar movimiento y combate entre tropas | Recorrido completo en 25 segundos sin oposición, contacto y golpes simultáneos comprobados |
-| 12 | Implementar muro, castillo y victoria normal | Muro con 500, castillo con 400, recompensa de muro una vez, entrada consume tropa y aplica daño |
+| 12 | Implementar muro, castillo y victoria normal | Muro con 250, castillo con 200, recompensa de muro una vez, entrada consume tropa y aplica daño |
 | 13 | Completar ingresos y primera partida de extremo a extremo | Dos clientes ven combate y resultado coincidente con economía correcta durante una partida completa |
 | 14 | Añadir Escuderos y máximo de tropas | Dos unidades, coste 55, vida 110, viaje 30 segundos, probabilidades reproducibles y límite 20 |
 | 15 | Construir torre de flechas por los tres controles | Coste, hueco propio, ocupación y alcance correctos, objetivo avanzado y desempates |
@@ -269,7 +269,7 @@ Estas decisiones técnicas quedan propuestas para verificar durante la tarea cor
 - Letras permitidas del apodo y normalización. Conservar la compatibilidad con perfiles existentes y documentar el conjunto admitido.
 - Crear reservas de apodos y cambios con tiempo del servidor y exclusión mutua para impedir duplicados.
 - Reutilizar los cinco mapas de respaldo si existen. Completar y validar los que falten.
-- El editor visual de TheIza, entrenamiento, regalos diarios y sonido se mantienen en la lista futura. La configuración centralizada sí forma parte del trabajo actual.
+- El editor visual de TheIza y el sonido se mantienen en la lista futura. La configuración centralizada forma parte del trabajo actual.
 
 ## Diario y exposición
 
@@ -282,3 +282,28 @@ Evitar que el agente atribuya a la usuaria investigaciones o pruebas que no ha r
 ## Mensaje inicial para la IA
 
 Lee este documento completo y las instrucciones locales del proyecto. Empieza por la tarea 00, comprueba el estado real y prepara el backup de la tarea 01 antes de editar código. Reutiliza lo que exista y continúa por las tareas pendientes en orden de dependencias. Trabaja una entrega verificable cada vez, actualiza docs/progreso.md y docs/diario-ia.md y conserva puntos recuperables. Puedes modificar, hacer commits, subir una rama y desplegar según la autorización de este documento, siempre en planes gratuitos. Ante un bloqueo sigue con trabajo independiente y comunica la necesidad concreta. Al retomar otra sesión, lee el progreso y verifica el estado antes de continuar.
+
+## Mazo y ampliación de cartas · 01/12/2026
+
+El catálogo contiene ocho cartas. Cada perfil guarda en el dispositivo un mazo de cuatro cartas distintas, con al menos una tropa y una torre. Las cuatro originales forman el mazo inicial. El jugador puede sustituirlas desde la ficha de cada carta. Un mazo válido se guarda automáticamente. Mientras esté incompleto, se juega con el último mazo guardado. El mazo guardado se fija al empezar entrenamiento, matchmaking LAN o matchmaking online.
+
+| Carta nueva | Coste | Vida | Regla de partida |
+| --- | ---: | ---: | --- |
+| Ariete | 75 | 180 | Una unidad. 2 de daño a tropas cada 1,2 s, 34 al muro y 24 al entrar en el castillo. Recorrido de 32 s y espera de 6 s. |
+| Exploradores | 40 | 38 por unidad | Dos unidades. 7 de daño cada 0,75 s, recorrido de 16 s y espera de 3 s. |
+| Torre de escarcha | 105 | Sin puntos de vida | 3 de daño cada 1 s. Alcance del 20 % del ancho. Ralentiza un 35 % durante 1,2 s. Los impactos refrescan el efecto. |
+| Balista | 135 | Sin puntos de vida | 34 de daño cada 2,5 s. Alcance del 23 % del ancho. Hace un 50 % más de daño al ariete. |
+
+Los valores de las cuatro cartas nuevas son iniciales y deben probarse en beta.
+
+## Selector de modo · 01/12/2026
+
+El interruptor «Online» está junto a las monedas en Inicio. Apagado, «Jugar» busca en la red local. Encendido, «Jugar» conecta por Internet al Worker de Cloudflare, que conserva una única partida simultánea. Inicio, búsqueda y arena muestran el modo. «Campo de entrenamiento» siempre abre el bot. LAN y entrenamiento ejecutan el motor en Android, y el Worker usa el mismo motor, generador y balance para online.
+
+## Regalos diarios y progresión · 11/12/2026
+
+Las monedas del perfil permiten abrir cofres. El ciclo diario entrega 100, 150, 200, 250, 300, 350 y 400 monedas en días consecutivos. Tras el séptimo día vuelve al primero. Si se salta un día, se reinicia la racha. Se toma la fecha UTC del servidor y se permite una reclamación por cuenta y fecha. El regalo disponible aparece en la primera visita a Inicio y se puede reabrir desde allí.
+
+El cofre cuesta 150 monedas del perfil y entrega cinco copias al azar del catálogo. Las repeticiones se acumulan. Las mejoras cuestan 5 copias del nivel 1 al 2, 10 del 2 al 3, 15 del 3 al 4 y 20 del 4 al 5. El nivel 5 es el máximo. Por nivel adicional se añade el 10 % redondeado hacia abajo de cada estadística que mejora, con un mínimo de un punto. Suben el ataque y la vida de las tropas, el daño de asedio específico y el daño de las torres. Se conservan costes de combate, velocidades, alcances y efectos.
+
+Los niveles se fijan al inicio de cada partida. Online los carga desde Firestore con la identidad autenticada. LAN usa el nivel disponible de cada mazo y el anfitrión acota los valores. Entrenamiento aplica el nivel del jugador y mantiene las cartas del bot en nivel 1. Reclamar regalos y mejorar cartas requieren Internet. Los cofres pueden abrirse sin conexión tras guardar el perfil y las aperturas preparadas en una conexión previa. El coste y las cinco copias quedan persistidos y se confirman al recuperar Internet. Si el saldo confirmado cambió desde otro dispositivo y resulta insuficiente, se revierte la compra rechazada.

@@ -4,7 +4,7 @@ Este Worker atiende el API de perfiles y apodos y el juego 1v1 por WebSocket. Un
 
 El código incluye tropas, movimiento y combate, muros/castillos, dos torres, monedas, venta, rendición, temporizador y muerte súbita. La versión activa de balance del código es `fort-rush-2026-11-24.1`. El despliegue y la partida en dos dispositivos deben comprobarse para cada versión antes de considerarlos publicados.
 
-La reconexión de un cliente y la recuperación si se pierde el estado activo siguen pendientes. Las recompensas de perfil se guardan de forma transaccional e idempotente al terminar; el flujo necesita validación manual con dos cuentas reales. El generador v2 produce un camino curvo, continuo y simétrico mediante un giro de 180 grados, con siete huecos por jugador por defecto (configurable). El Worker envía geometría, no archivos de arte. El generador evalúa variantes y conserva cinco mapas de respaldo.
+La reconexión de un cliente y la recuperación si se pierde el estado activo siguen pendientes. Las recompensas de perfil se guardan de forma transaccional e idempotente al terminar; el flujo necesita validación manual con dos cuentas reales. El generador v2 produce un camino curvo, continuo y simétrico mediante un giro de 180 grados, con cuatro o cinco huecos por jugador según la semilla (configurable). El Worker envía geometría, no archivos de arte. El generador evalúa variantes y conserva cinco mapas de respaldo.
 
 ## Configuración local
 
@@ -79,7 +79,7 @@ Pendiente: probar emparejamiento desde dos redes distintas y comprobar desconexi
 
 ## Generador de mapa v2 — pasos a, b, c y d
 
-El módulo experimental `src/map-v2.mjs` ofrece la API determinista `generateMap(seed, config)`. Devuelve dimensiones lógicas, camino con longitudes acumuladas, slots de ambos jugadores, cobertura de torre y métricas. El arquetipo se elige a partir de la semilla y el módulo evalúa 20 variantes válidas para quedarse con la de mejor puntuación. El camino y los slots del rival son simétricos al rotar 180 grados; la diferencia de valor entre los lados es 0 %.
+El módulo experimental `src/map-v2.mjs` ofrece la API determinista `generateMap(seed, config)`. Devuelve dimensiones lógicas, camino con longitudes acumuladas, slots de ambos jugadores, cobertura de torre y métricas. La semilla elige entre casi recto, recto con curva central, zeta diagonal, doble S y horquilla, y asigna cuatro o cinco huecos a cada jugador. El módulo evalúa grupos de 20 variantes y conserva el candidato válido mejor puntuado. El camino y los slots del rival son simétricos al rotar 180 grados; la diferencia de valor entre los lados es 0 %.
 
 El score pondera longitud, cantidad de curvas, apertura lateral, seguridad geométrica, cobertura, equilibrio y dispersión de valor entre plataformas. Cada jugador tiene 7 slots normales; cada uno incluye su valor geométrico y los intervalos de camino dentro del alcance de torre.
 
@@ -99,7 +99,7 @@ Para revisar las formas y métricas en el navegador, desde esta carpeta ejecuta:
 node debug-map-server.mjs
 ```
 
-Abre `http://127.0.0.1:4173/debug-map.html`. La rejilla compara doce semillas, dibuja los slots coloreados por jugador y muestra los círculos de alcance y métricas del score. El servidor de previsualización escucha solo en el propio dispositivo; no despliega ni contacta Cloudflare. Detenlo con `Ctrl+C`.
+Abre `http://127.0.0.1:4173/debug-map.html`. La rejilla compara doce semillas, dibuja los slots coloreados por jugador y permite activar los círculos de alcance. El servidor de previsualización escucha solo en el propio dispositivo; no despliega ni contacta Cloudflare. Detenlo con `Ctrl+C`.
 
 Para medir 1.000 semillas y revisar diversidad, formas, longitudes, curvas, respaldos, fallos y margen lateral de 32 dp:
 
@@ -113,11 +113,11 @@ La prueba completa se ejecuta con:
 node --test map-v2.test.mjs
 ```
 
-La suite recorre 1.000 semillas y comprueba determinismo, caminos distintos para semillas distintas, validez del camino y de los slots, cobertura, simetría, siete huecos por jugador, cinco respaldos válidos y selección de 20 candidatos. También valida el contrato del mapa completo enviado por el Worker, el registro de semilla y arquetipo al emparejar, y que `game_start` difunde el mismo mapa a los dos jugadores.
+La suite recorre 1.000 semillas y comprueba determinismo, caminos distintos para semillas distintas, validez del camino y de los slots, cobertura, simetría, cuatro o cinco huecos por jugador, cinco respaldos válidos y selección de 20 candidatos. También valida el contrato del mapa completo enviado por el Worker, el registro de semilla y arquetipo al emparejar, y que `game_start` difunde el mismo mapa a los dos jugadores.
 
 ### Integración con Worker y Android — paso e
 
-El Durable Object crea el mapa v2 cuando forma la pareja y guarda la geometría completa en la partida. `match.found` la envía para que los móviles preparen la vista y `game_start` vuelve a incluirla cuando empieza la partida. Se conservan las métricas y los intervalos de cobertura; no se envía decoración. Android valida el formato, normaliza las coordenadas, genera la decoración a partir de la semilla y muestra siete plataformas iguales por jugador. Solo los huecos propios responden al toque y pueden mostrar selección o alcance; los del rival son solo visuales. El cliente ignora campos desconocidos procedentes de formatos anteriores.
+El Durable Object crea el mapa v2 cuando forma la pareja y guarda la geometría completa en la partida. `match.found` la envía para que los móviles preparen la vista y `game_start` vuelve a incluirla cuando empieza la partida. Se conservan las métricas y los intervalos de cobertura; no se envía decoración. Android valida el formato, normaliza las coordenadas, genera la decoración a partir de la semilla y muestra cuatro o cinco plataformas iguales por jugador. Solo los huecos propios responden al toque y pueden mostrar selección o alcance; los del rival son solo visuales. El cliente ignora campos desconocidos procedentes de formatos anteriores.
 
 El servidor todavía no simula el combate. La construcción local guarda torre y gasto en el estado del Durable Object y difunde la confirmación; no ataca ni ejecuta reglas de combate. `GET /health` informa `mapGeneratorVersion: v2` cuando se despliegue este código. El código local no ha sido desplegado ni enviado con `git push`.
 

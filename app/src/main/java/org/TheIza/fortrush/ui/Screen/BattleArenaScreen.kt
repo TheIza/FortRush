@@ -1,5 +1,6 @@
 package org.TheIza.fortrush.ui.Screen
 
+import android.content.res.Resources
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +41,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -54,10 +59,19 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +92,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import org.TheIza.fortrush.R
+import org.TheIza.fortrush.data.matchmaking.defaultMatchDeck
+import org.TheIza.fortrush.ui.model.battleCardImage
 import org.TheIza.fortrush.data.matchmaking.MatchDecoration
 import org.TheIza.fortrush.data.matchmaking.MatchEconomySnapshot
 import org.TheIza.fortrush.data.matchmaking.MatchGameResult
@@ -88,9 +104,12 @@ import org.TheIza.fortrush.data.matchmaking.MatchPoint
 import org.TheIza.fortrush.data.matchmaking.MatchTroopCard
 import org.TheIza.fortrush.data.matchmaking.MatchTowerCard
 
-enum class ArenaTowerKind { ARROW, CANNON }
+enum class ArenaTowerKind(val card: MatchTowerCard) {
+    ARROW(MatchTowerCard.ARROW_TOWER), CANNON(MatchTowerCard.CANNON_TOWER),
+    FROST(MatchTowerCard.FROST_TOWER), BALLISTA(MatchTowerCard.BALLISTA_TOWER)
+}
 
-private const val ARENA_TOWER_WIDTH_FRACTION = 0.14f
+private const val ARENA_TOWER_HEIGHT_FRACTION = 0.16f
 
 data class ArenaTowerPlacement(
     val ownerPlayerNumber: Int,
@@ -98,6 +117,17 @@ data class ArenaTowerPlacement(
     val kind: ArenaTowerKind,
     val slotId: String
 )
+
+internal fun arenaTowerDrawOrder(
+    map: MatchMap,
+    placements: List<ArenaTowerPlacement>,
+    playerNumber: Int
+): List<Pair<ArenaTowerPlacement, MatchPoint>> = placements.mapNotNull { tower ->
+    val slots = if (tower.ownerPlayerNumber == 1) map.player1Slots else map.player2Slots
+    val point = slots.getOrNull(tower.slotIndex) ?: return@mapNotNull null
+    val screenPoint = if (playerNumber == 2) MatchPoint(1f - point.x, 1f - point.y) else point
+    tower to screenPoint
+}.sortedBy { (_, point) -> point.y }
 
 private data class ArenaSlotVisual(
     val ownerPlayerNumber: Int,
@@ -126,7 +156,11 @@ internal fun debugTroopPreviewPositions(
     val maxPosition = if (playerNumber == 1) safeHalf else totalLength
     if (position !in minPosition..maxPosition) return emptyList()
 
-    val count = if (card == MatchTroopCard.ESPADACHIN) 3 else 2
+    val count = when (card) {
+        MatchTroopCard.ESPADACHIN -> 3
+        MatchTroopCard.ARIETE -> 1
+        else -> 2
+    }
     val visualSpacing = 24f
     return List(count) { index ->
         val offset = (index - (count - 1) / 2f) * visualSpacing
@@ -155,10 +189,17 @@ fun BattleArenaScreen(
     onSellTower: (String) -> Boolean = { false },
     onSurrender: () -> Unit = {},
     onReturnHome: () -> Unit = {},
+    lanPaused: Boolean = false,
+    reconnectDeadline: Long? = null,
+    onlineReconnect: Boolean = false,
+    snapshotReceivedAt: Long? = null,
+    rewardsEnabled: Boolean = true,
     pendingTroopCards: Set<String> = emptySet(),
     onClearBuildError: () -> Unit = {},
     isDebugBotMode: Boolean = false,
-    onExitDebug: (() -> Unit)? = null
+    onExitDebug: (() -> Unit)? = null,
+    deck: List<String> = defaultMatchDeck,
+    modeLabel: String? = null
 ) {
     val opponentPlayerNumber = if (playerNumber == 1) 2 else 1
     var selectedSlotId by remember(map.seed, playerNumber) { mutableStateOf<String?>(null) }
@@ -171,6 +212,14 @@ fun BattleArenaScreen(
     var dragTargetSlotId by remember(map.seed, playerNumber) { mutableStateOf<String?>(null) }
     var dragTargetValid by remember(map.seed, playerNumber) { mutableStateOf(false) }
     var localFeedback by remember(map.seed, playerNumber) { mutableStateOf<String?>(null) }
+    val notice = buildError ?: localFeedback
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(2_600L)
+            localFeedback = null
+            onClearBuildError()
+        }
+    }
     var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var arenaCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var blueprintReturn by remember { mutableStateOf<BlueprintReturn?>(null) }
@@ -179,52 +228,47 @@ fun BattleArenaScreen(
     val density = LocalDensity.current
     val economyReceivedAt = remember(economy) { SystemClock.elapsedRealtime() }
     var economyTick by remember(map.seed) { mutableLongStateOf(0L) }
-    var gameClockTick by remember(map.seed) { mutableLongStateOf(0L) }
-    var previousGameState by remember(map.seed) { mutableStateOf<MatchGameSnapshot?>(null) }
-    var latestGameState by remember(map.seed) { mutableStateOf<MatchGameSnapshot?>(null) }
-    var previousSnapshotAtMs by remember(map.seed) { mutableLongStateOf(0L) }
-    var latestSnapshotAtMs by remember(map.seed) { mutableLongStateOf(0L) }
+    var clockNow by remember(map.seed) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val motion = remember(map.seed) { ArenaMotionTimeline() }
+    val latestSnapshotAtMs = remember(gameState, snapshotReceivedAt) {
+        snapshotReceivedAt ?: SystemClock.elapsedRealtime()
+    }
+    SideEffect { motion.push(gameState, latestSnapshotAtMs, lanPaused) }
     val animationFrame = remember(map.seed) { mutableLongStateOf(0L) }
     var showSurrenderConfirmation by remember(map.seed) { mutableStateOf(false) }
-    var showSellConfirmation by remember(map.seed) { mutableStateOf<String?>(null) }
-    LaunchedEffect(economy) {
-        while (economy != null) {
+    var destroyButtonSize by remember(map.seed) { mutableStateOf(IntSize.Zero) }
+    val freezeLanDisplay = lanPaused || (!rewardsEnabled && gameState?.phase != "IN_MATCH")
+    LaunchedEffect(economy, freezeLanDisplay) {
+        while (economy != null && !freezeLanDisplay) {
             delay(250)
             economyTick += 1L
         }
     }
-    LaunchedEffect(map.seed, gameState) {
-        gameClockTick = 0L
-        while (gameState != null && gameState.phase != "FINISHED") {
-            delay(250)
-            gameClockTick += 1L
+    LaunchedEffect(map.seed, gameState?.phase, lanPaused, reconnectDeadline) {
+        while ((gameState != null && gameState.phase != "FINISHED" && !lanPaused) || reconnectDeadline != null) {
+            clockNow = SystemClock.elapsedRealtime()
+            delay(100)
         }
     }
-    // Refresh from the received content as well: legacy servers repeated sequence
-    // while troops and health changed, leaving the Canvas on the initial empty state.
-    LaunchedEffect(map.seed, gameState) {
-        val snapshot = gameState ?: return@LaunchedEffect
-        previousGameState = latestGameState
-        previousSnapshotAtMs = latestSnapshotAtMs
-        latestGameState = snapshot
-        latestSnapshotAtMs = SystemClock.elapsedRealtime()
-    }
-    LaunchedEffect(map.seed, gameState?.phase) {
-        if (gameState?.phase == "IN_MATCH" || gameState?.phase == "SUDDEN_DEATH") {
+    LaunchedEffect(map.seed, gameState?.phase, lanPaused) {
+        if (!lanPaused && (gameState?.phase == "IN_MATCH" || gameState?.phase == "SUDDEN_DEATH")) {
             while (true) {
-                delay(16)
-                animationFrame.longValue += 1L
+                withFrameNanos { animationFrame.longValue = it }
             }
         }
     }
-    val currentCoins = remember(economy, economyTick) {
-        economy?.coinsAfterElapsed(SystemClock.elapsedRealtime() - economyReceivedAt) ?: 0
+    val currentCoins = remember(economy, economyTick, freezeLanDisplay) {
+        economy?.coinsAfterElapsed(if (freezeLanDisplay) 0 else SystemClock.elapsedRealtime() - economyReceivedAt) ?: 0
     }
     fun towerCost(card: MatchTowerCard): Int = economy?.balance?.towerCost(card) ?: card.cost
     fun troopCost(card: MatchTroopCard): Int = economy?.balance?.troopCost(card) ?: card.cost
+    val maxWallHealth = economy?.balance?.wallHealth ?: 500f
+    val maxCastleHealth = economy?.balance?.castleHealth ?: 400f
     val localVitals = if (playerNumber == 1) gameState?.player1 else gameState?.player2
     val opponentVitals = if (playerNumber == 1) gameState?.player2 else gameState?.player1
-    val remainingForClock = ((gameState?.remainingMs ?: 240_000L) - gameClockTick * 250L).coerceAtLeast(0L)
+    val clockAge = if (lanPaused || gameState?.phase != "IN_MATCH") 0L
+        else (clockNow - latestSnapshotAtMs).coerceIn(0L, 250L)
+    val remainingForClock = ((gameState?.remainingMs ?: 240_000L) - clockAge).coerceAtLeast(0L)
     val displayedResult = matchResult ?: gameState?.result
     LaunchedEffect(blueprintReturn) {
         val returning = blueprintReturn ?: return@LaunchedEffect
@@ -353,16 +397,19 @@ fun BattleArenaScreen(
             .background(Color(0xFF17232D))
             .onGloballyPositioned { rootCoordinates = it }
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
             ArenaOpponentStatus(
                 nickname = opponentNickname,
+                modeLabel = modeLabel,
                 playerNumber = opponentPlayerNumber,
                 castleHealth = opponentVitals?.castleHealth,
                 wallHealth = opponentVitals?.wallHealth,
+                maxWallHealth = maxWallHealth,
+                maxCastleHealth = maxCastleHealth,
                 phase = gameState?.phase,
                 remainingMs = remainingForClock,
                 onExitDebug = if (isDebugBotMode) onExitDebug else null,
-                onSurrender = if (!isDebugBotMode && gameState?.phase == "IN_MATCH") {
+                onSurrender = if (!isDebugBotMode && !lanPaused && gameState?.phase == "IN_MATCH") {
                     { showSurrenderConfirmation = true }
                 } else null,
                 modifier = Modifier
@@ -374,10 +421,7 @@ fun BattleArenaScreen(
             ArenaMapCanvas(
                 map = map,
                 playerNumber = playerNumber,
-                gameState = latestGameState,
-                previousGameState = previousGameState,
-                previousSnapshotAtMs = previousSnapshotAtMs,
-                latestSnapshotAtMs = latestSnapshotAtMs,
+                motion = motion,
                 animationFrame = animationFrame,
                 destroyedWallOwners = gameState?.let { state ->
                     buildSet {
@@ -396,27 +440,26 @@ fun BattleArenaScreen(
                 dragTargetValid = dragTargetValid,
                 canBuild = isMatchActive,
                 coins = currentCoins,
-                arrowTowerRangeFraction = economy?.balance?.towerRangeFraction(MatchTowerCard.ARROW_TOWER)
-                    ?: map.towerRangeFraction,
-                cannonTowerRangeFraction = economy?.balance?.towerRangeFraction(MatchTowerCard.CANNON_TOWER)
-                    ?: map.towerRangeFraction * 0.8f,
+                towerRanges = economy?.balance?.towerRangeFractions.orEmpty(),
                 onTapOwnSlot = { slotId ->
                     val card = selectedTowerCard
-                    if (card != null) {
+                    if (towerPlacements.any { it.slotId == slotId && it.ownerPlayerNumber == playerNumber }) {
+                        selectedSlotId = if (selectedSlotId == slotId) null else slotId
+                        selectedTowerCard = null
+                        selectedTroopCard = null
+                        localFeedback = null
+                    } else if (card != null) {
                         tryBuild(card, slotId)
                         onClearBuildError()
-                    }
-                    else if (towerPlacements.any { it.slotId == slotId && it.ownerPlayerNumber == playerNumber }) {
-                        selectedSlotId = slotId
-                        localFeedback = null
                     } else {
                         selectedSlotId = null
                     }
                 },
                 onTapPath = { position ->
+                    selectedSlotId = null
                     val card = selectedTroopCard
                     if (card == null) {
-                        localFeedback = "Selecciona una carta de tropa y toca el camino."
+                        localFeedback = null
                     } else if (pendingTroopCards.contains(card.wireId)) {
                         localFeedback = "El servidor está confirmando ese despliegue."
                     } else if (isMatchActive && onDeployTroop(card, position)) {
@@ -434,15 +477,17 @@ fun BattleArenaScreen(
                         }
                         selectedTroopCard = null
                         selectedTowerCard = null
-                        localFeedback = if (isDebugBotMode) "Tropa colocada · vista de prueba, sin combate." else "Tropa enviada al camino…"
+                        localFeedback = null
                     } else {
                         localFeedback = "No se pudo desplegar. Comprueba la fase y tus monedas."
                     }
                 },
                 onInvalidPathTouch = {
+                    selectedSlotId = null
                     if (selectedTroopCard != null) localFeedback = "Toca el tramo verde del camino, en tu mitad."
                 },
                 onPositioned = { arenaCoordinates = it },
+                notice = notice,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -460,16 +505,16 @@ fun BattleArenaScreen(
                 coins = currentCoins,
                 incomePerSecond = economy?.incomeRateAfterElapsed(SystemClock.elapsedRealtime() - economyReceivedAt) ?: 5,
                 ownWallHealth = localVitals?.wallHealth,
+                maxWallHealth = maxWallHealth,
+                maxCastleHealth = maxCastleHealth,
                 ownCastleHealth = localVitals?.castleHealth,
                 phase = gameState?.phase,
+                deck = deck,
                 towerCosts = MatchTowerCard.entries.associate { it.wireId to towerCost(it) },
                 troopCosts = MatchTroopCard.entries.associate { it.wireId to troopCost(it) },
                 selectedTowerCard = selectedTowerCard,
                 selectedTroopCard = selectedTroopCard,
                 draggedTowerCard = draggedTowerCard,
-                // Keep the lower panel focused on coins, life bars and cards.
-                // Selection guidance remains available through accessibility and touch feedback.
-                message = null,
                 onTowerCardTap = { card ->
                     selectedTowerCard = if (selectedTowerCard == card) null else card
                     selectedTroopCard = null
@@ -509,19 +554,41 @@ fun BattleArenaScreen(
                 modifier = Modifier.zIndex(2f)
             )
         }
-        val selectedOwnedTower = selectedSlotId?.takeIf { slotId ->
-            towerPlacements.any { it.slotId == slotId && it.ownerPlayerNumber == playerNumber }
+        val selectedOwnedTower = towerPlacements.firstOrNull {
+            it.slotId == selectedSlotId && it.ownerPlayerNumber == playerNumber && it.slotId !in pendingSlotIds
         }
-        if (selectedOwnedTower != null && isMatchActive) {
-            Box(
-                Modifier.align(Alignment.Center).zIndex(3f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xF01B2633))
-                    .border(1.dp, Color(0xFFFFD34F), RoundedCornerShape(12.dp))
-                    .clickable { showSellConfirmation = selectedOwnedTower }
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            ) {
-                Text("Vender torre", color = Color(0xFFFFE27A), fontSize = 14.sp, fontWeight = FontWeight.Black)
+        val root = rootCoordinates
+        val arena = arenaCoordinates
+        if (selectedOwnedTower != null && isMatchActive && root?.isAttached == true && arena?.isAttached == true) {
+            val target = arenaSlotTargets(map, playerNumber, arena.size.width.toFloat(), arena.size.height.toFloat(), 0f)
+                .firstOrNull { it.id == selectedOwnedTower.slotId }
+            val anchor = target?.let { root.localPositionOf(arena, Offset(it.x, it.y)) }
+            if (anchor != null) {
+                val gap = with(density) { 26.dp.toPx() }
+                Box(
+                    Modifier.offset {
+                        val width = destroyButtonSize.width
+                        val height = destroyButtonSize.height
+                        val nextToTower = if (anchor.x + gap + width <= root.size.width) anchor.x + gap
+                            else anchor.x - gap - width
+                        IntOffset(
+                            nextToTower.roundToInt().coerceIn(0, (root.size.width - width).coerceAtLeast(0)),
+                            (anchor.y - height / 2f).roundToInt().coerceIn(0, (root.size.height - height).coerceAtLeast(0))
+                        )
+                    }.onSizeChanged { destroyButtonSize = it }.zIndex(3f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xF01B2633))
+                        .border(1.dp, Color(0xFFFFD34F), RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) {
+                            if (onSellTower(selectedOwnedTower.slotId)) {
+                                selectedSlotId = null
+                                localFeedback = null
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text("Destruir", color = Color(0xFFFFE27A), fontSize = 14.sp, fontWeight = FontWeight.Black)
+                }
             }
         }
         if (showSurrenderConfirmation) {
@@ -533,25 +600,26 @@ fun BattleArenaScreen(
                 onConfirm = { showSurrenderConfirmation = false; onSurrender() }
             )
         }
-        showSellConfirmation?.let { slotId ->
-            val tower = towerPlacements.firstOrNull { it.slotId == slotId }
-            val refund = tower?.let { placement ->
-                val card = if (placement.kind == ArenaTowerKind.ARROW) MatchTowerCard.ARROW_TOWER else MatchTowerCard.CANNON_TOWER
-                (towerCost(card) * 0.5f).toInt()
-            } ?: 0
-            ArenaConfirmPanel(
-                title = "Vender torre",
-                message = "Recibirás $refund monedas y liberarás el hueco.",
-                confirmText = "Vender",
-                onCancel = { showSellConfirmation = null },
-                onConfirm = {
-                    showSellConfirmation = null
-                    localFeedback = if (onSellTower(slotId)) "Venta enviada al servidor…" else "No se pudo enviar la venta."
-                }
-            )
+        if (lanPaused && displayedResult == null) {
+            Box(
+                Modifier.fillMaxSize().zIndex(6f).background(Color(0xAA151A23)).clickable { },
+                contentAlignment = Alignment.Center
+            ) {
+                val seconds = reconnectDeadline?.let { ((it - clockNow).coerceAtLeast(0L) + 999L) / 1_000L }
+                Text(
+                    when {
+                        onlineReconnect && seconds == 0L -> "Comprobando el resultado con el servidor…"
+                        onlineReconnect -> "Se perdió la conexión con el servidor\nReconectando… ${seconds ?: 30} s"
+                        seconds == null -> "Sincronizando la partida…"
+                        else -> "Se perdió la conexión con el anfitrión\nReconectando… $seconds s"
+                    },
+                    color = Color.White, fontWeight = FontWeight.Bold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
         }
         displayedResult?.let { result ->
-            ArenaResultPanel(result, playerNumber, opponentNickname, onReturnHome)
+            ArenaResultPanel(result, playerNumber, onReturnHome, rewardsEnabled)
         }
     }
 }
@@ -561,9 +629,12 @@ private data class BlueprintReturn(val card: MatchTowerCard, val from: Offset, v
 @Composable
 private fun ArenaOpponentStatus(
     nickname: String,
+    modeLabel: String?,
     playerNumber: Int,
     castleHealth: Float?,
     wallHealth: Float?,
+    maxWallHealth: Float,
+    maxCastleHealth: Float,
     phase: String?,
     remainingMs: Long,
     onExitDebug: (() -> Unit)?,
@@ -595,20 +666,26 @@ private fun ArenaOpponentStatus(
         }
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = nickname.ifBlank { "Jugador" },
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = nickname.ifBlank { "Jugador" },
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (modeLabel != null) {
+                    Text(modeLabel, Modifier.padding(start = 6.dp), color = Color(0xFFFFDE8A), fontSize = 11.sp)
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                ArenaLifeMeter("Castillo", castleHealth, 400f, playerColor, Modifier.weight(1f))
+                ArenaLifeMeter("Castillo", castleHealth, maxCastleHealth, playerColor, Modifier.weight(1f))
                 ArenaLifeMeter(
-                    "Muro", wallHealth, 500f,
-                    if ((wallHealth ?: 500f) > 0f) Color(0xFF65BF79) else Color(0xFFE05C54),
+                    "Muro", wallHealth, maxWallHealth,
+                    if ((wallHealth ?: maxWallHealth) > 0f) Color(0xFF65BF79) else Color(0xFFE05C54),
                     Modifier.weight(1f)
                 )
             }
@@ -724,12 +801,13 @@ private fun ArenaConfirmPanel(
 private fun ArenaResultPanel(
     result: MatchGameResult,
     playerNumber: Int,
-    opponentNickname: String,
-    onReturnHome: () -> Unit
+    onReturnHome: () -> Unit,
+    rewardsEnabled: Boolean
 ) {
-    val title = when (result.winnerPlayerNumber) {
-        null -> "¡Empate!"
-        playerNumber -> "¡Victoria!"
+    val cancelled = result.reason == "BOTH_DISCONNECTED"
+    val title = if (cancelled) "Partida cancelada" else when (result.winnerPlayerNumber) {
+        null -> "Empate"
+        playerNumber -> "Victoria"
         else -> "Derrota"
     }
     Box(
@@ -746,12 +824,15 @@ private fun ArenaResultPanel(
         ) {
             Text(title, color = if (result.winnerPlayerNumber == playerNumber) Color(0xFFFFD65C) else Color.White,
                 fontSize = 26.sp, fontWeight = FontWeight.Black)
-            Text(
-                "Tu castillo: ${healthForPlayer(result, playerNumber).toInt()} · " +
-                    "Castillo de ${opponentNickname.ifBlank { "Jugador" }}: ${healthForPlayer(result, if (playerNumber == 1) 2 else 1).toInt()}",
-                color = Color.White, fontSize = 14.sp
-            )
-            when {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Tu castillo: ${healthForPlayer(result, playerNumber).toInt()}",
+                    color = Color.White, fontSize = 14.sp)
+                Text("Castillo enemigo: ${healthForPlayer(result, 3 - playerNumber).toInt()}",
+                    color = Color.White, fontSize = 14.sp)
+            }
+            if (cancelled) {
+                Text("Ambos jugadores perdieron la conexión.", color = Color.White, fontSize = 14.sp)
+            } else if (rewardsEnabled) when {
                 result.profileRewardSettled -> {
                     val reward = result.profileRewardCoins ?: 0
                     Text(
@@ -801,13 +882,15 @@ private fun ArenaCardHand(
     incomePerSecond: Int,
     ownWallHealth: Float?,
     ownCastleHealth: Float?,
+    maxWallHealth: Float,
+    maxCastleHealth: Float,
     phase: String?,
+    deck: List<String>,
     towerCosts: Map<String, Int>,
     troopCosts: Map<String, Int>,
     selectedTowerCard: MatchTowerCard?,
     selectedTroopCard: MatchTroopCard?,
     draggedTowerCard: MatchTowerCard?,
-    message: String?,
     onTowerCardTap: (MatchTowerCard) -> Unit,
     onTroopCardTap: (MatchTroopCard) -> Unit,
     onDragStart: (MatchTowerCard, LayoutCoordinates, Offset) -> Unit,
@@ -815,12 +898,16 @@ private fun ArenaCardHand(
     onDragEnd: (MatchTowerCard, LayoutCoordinates) -> Unit,
     onDragCancel: (MatchTowerCard, LayoutCoordinates) -> Unit
 ) {
-    val cards = listOf(
-        ArenaHandCardModel(R.drawable.carta_espadachines, "Carta de Espadachín", troopCard = MatchTroopCard.ESPADACHIN),
-        ArenaHandCardModel(R.drawable.carta_escuderos, "Carta de Escudero", troopCard = MatchTroopCard.ESCUDERO),
-        ArenaHandCardModel(R.drawable.carta_torre_flechas, "Carta de Torre de flechas", MatchTowerCard.ARROW_TOWER),
-        ArenaHandCardModel(R.drawable.carta_torre_canon, "Carta de Torre de cañón", MatchTowerCard.CANNON_TOWER)
-    )
+    val cards = remember(deck) {
+        deck.map { id ->
+            val troop = MatchTroopCard.entries.firstOrNull { it.wireId == id }
+            val tower = MatchTowerCard.entries.firstOrNull { it.wireId == id }
+            ArenaHandCardModel(
+                battleCardImage(id), "Carta de ${troop?.displayName ?: tower?.displayName}",
+                towerCard = tower, troopCard = troop
+            )
+        }
+    }
     Column(
         modifier
             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
@@ -855,11 +942,11 @@ private fun ArenaCardHand(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             ArenaLifeMeter(
-                "Tu muro", ownWallHealth, 500f,
-                if ((ownWallHealth ?: 500f) > 0f) Color(0xFF65BF79) else Color(0xFFE05C54),
+                "Tu muro", ownWallHealth, maxWallHealth,
+                if ((ownWallHealth ?: maxWallHealth) > 0f) Color(0xFF65BF79) else Color(0xFFE05C54),
                 Modifier.weight(1f)
             )
-            ArenaLifeMeter("Tu castillo", ownCastleHealth, 400f, Color(0xFF4E9BFF), Modifier.weight(1f))
+            ArenaLifeMeter("Tu castillo", ownCastleHealth, maxCastleHealth, Color(0xFF4E9BFF), Modifier.weight(1f))
         }
         if (phase == "SUDDEN_DEATH") {
             Text(
@@ -867,17 +954,6 @@ private fun ArenaCardHand(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp),
                 color = Color(0xFFFF927B), fontWeight = FontWeight.Black, fontSize = 10.sp,
                 maxLines = 1
-            )
-        }
-        if (!message.isNullOrBlank()) {
-            Text(
-                text = message,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                color = if (message.startsWith("No se pudo") || message.contains("suficientes") || message.startsWith("La partida")) Color(0xFFFFB5A9) else Color(0xFFEBD18C),
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
         Row(
@@ -926,6 +1002,10 @@ private fun ArenaHandCard(
 ) {
     var coordinates by remember(model.description) { mutableStateOf<LayoutCoordinates?>(null) }
     val currentCoordinates by rememberUpdatedState(coordinates)
+    val currentDragStart by rememberUpdatedState(onDragStart)
+    val currentDragMove by rememberUpdatedState(onDragMove)
+    val currentDragEnd by rememberUpdatedState(onDragEnd)
+    val currentDragCancel by rememberUpdatedState(onDragCancel)
     val towerCard = model.towerCard
     var cardModifier = modifier.semantics {
             val cardName = towerCard?.displayName ?: model.troopCard?.displayName ?: model.description
@@ -942,13 +1022,13 @@ private fun ArenaHandCard(
             .onGloballyPositioned { coordinates = it }
             .pointerInput(towerCard) {
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { point -> currentCoordinates?.let { onDragStart(towerCard, it, point) } },
+                    onDragStart = { point -> currentCoordinates?.let { currentDragStart(towerCard, it, point) } },
                     onDrag = { change, _ ->
                         change.consume()
-                        currentCoordinates?.let { onDragMove(towerCard, it, change.position) }
+                        currentCoordinates?.let { currentDragMove(towerCard, it, change.position) }
                     },
-                    onDragEnd = { currentCoordinates?.let { onDragEnd(towerCard, it) } },
-                    onDragCancel = { currentCoordinates?.let { onDragCancel(towerCard, it) } }
+                    onDragEnd = { currentCoordinates?.let { currentDragEnd(towerCard, it) } },
+                    onDragCancel = { currentCoordinates?.let { currentDragCancel(towerCard, it) } }
                 )
             }
     }
@@ -973,6 +1053,7 @@ private fun ArenaHandCard(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 7.dp, vertical = 9.dp)
+                .offset(y = if (towerCard != null) (-8).dp else 0.dp)
                 .then(if (isDragging) Modifier.clip(RoundedCornerShape(10.dp)) else Modifier),
             contentScale = ContentScale.Fit
         )
@@ -1001,10 +1082,7 @@ private fun TowerBlueprintOverlay(card: MatchTowerCard, center: Offset, isValid:
     val height = 74.dp
     val widthPx = with(density) { width.toPx() }
     val heightPx = with(density) { height.toPx() }
-    val cardImage = when (card) {
-        MatchTowerCard.ARROW_TOWER -> R.drawable.carta_torre_flechas
-        MatchTowerCard.CANNON_TOWER -> R.drawable.carta_torre_canon
-    }
+    val cardImage = battleCardImage(card.wireId)
     val accent = if (isValid) Color(0xFF57D66B) else Color(0xFFE56A5F)
     Box(
         modifier
@@ -1052,7 +1130,13 @@ private fun pointAtMapDistance(map: MatchMap, station: Float): MatchPoint? {
     val cumulative = map.pathCumulativeLengths
     if (points.size < 2 || cumulative.size != points.size || map.pathTotalLength <= 0f) return null
     val distance = station.coerceIn(0f, map.pathTotalLength)
-    val right = cumulative.indexOfFirst { it >= distance }.let { if (it < 1) 1 else it.coerceAtMost(points.lastIndex) }
+    var low = 1
+    var high = points.lastIndex
+    while (low < high) {
+        val middle = (low + high) ushr 1
+        if (cumulative[middle] < distance) low = middle + 1 else high = middle
+    }
+    val right = low
     val left = right - 1
     val span = (cumulative[right] - cumulative[left]).coerceAtLeast(0.0001f)
     val fraction = ((distance - cumulative[left]) / span).coerceIn(0f, 1f)
@@ -1123,29 +1207,73 @@ internal fun pathStationForTouch(
     }
 }
 
+private class ArenaMotionTimeline {
+    class Sample(val snapshot: MatchGameSnapshot, val receivedAtMs: Long) {
+        val troopsById = snapshot.troops.associateBy { it.id }
+        val projectilesById = snapshot.projectiles.associateBy { it.id }
+    }
+    class Frame(val before: Sample, val after: Sample, val latest: Sample, val fraction: Float, val elapsedMs: Long)
+
+    private val samples = ArrayDeque<Sample>(6)
+    private var presentedTime = Long.MIN_VALUE
+    private var wasPaused = false
+
+    fun push(snapshot: MatchGameSnapshot?, receivedAtMs: Long, paused: Boolean) {
+        if (snapshot == null) return
+        val last = samples.lastOrNull()?.snapshot
+        if (paused != wasPaused || (last != null && (last.phase != snapshot.phase ||
+                snapshot.elapsedMatchMs - last.elapsedMatchMs > 450L))) {
+            samples.clear()
+            presentedTime = Long.MIN_VALUE
+        }
+        wasPaused = paused
+        if (samples.lastOrNull()?.snapshot === snapshot) return
+        if (samples.lastOrNull()?.snapshot?.elapsedMatchMs == snapshot.elapsedMatchMs) samples.removeLast()
+        if (samples.size == 6) samples.removeFirst()
+        samples.addLast(Sample(snapshot, receivedAtMs))
+    }
+
+    fun frame(now: Long): Frame? {
+        val latest = samples.lastOrNull() ?: return null
+        val newestTime = latest.snapshot.elapsedMatchMs
+        val oldestTime = samples.first().snapshot.elapsedMatchMs
+        val target = (newestTime + (now - latest.receivedAtMs).coerceIn(0L, 300L) - 145L)
+            .coerceIn(oldestTime, newestTime)
+        presentedTime = maxOf(target, presentedTime.coerceAtMost(newestTime))
+        val afterIndex = samples.indexOfFirst { it.snapshot.elapsedMatchMs >= presentedTime }
+            .let { if (it < 0) samples.lastIndex else it }
+        val after = samples[afterIndex]
+        val before = samples[(afterIndex - 1).coerceAtLeast(0)]
+        val start = before.snapshot.elapsedMatchMs
+        val span = after.snapshot.elapsedMatchMs - start
+        return Frame(before, after, latest, if (span > 0) (presentedTime - start).toFloat() / span else 1f, presentedTime)
+    }
+}
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTroopSprite(
     sprite: ImageBitmap,
-    troop: MatchGameTroop,
+    health: Float,
+    maxHealth: Float,
     center: Offset,
-    size: Float
+    size: Float,
+    atlas: Boolean = true,
+    strikeOffset: Offset = Offset.Zero
 ) {
-    val frameWidth = (sprite.width / 4).coerceAtLeast(1)
-    val frameHeight = (sprite.height / 2).coerceAtLeast(1)
-    val frame = 0
-    val column = frame % 4
-    val row = 0
-    val width = size.coerceAtLeast(1f).roundToInt()
-    val height = size.coerceAtLeast(1f).roundToInt()
+    val frameWidth = if (atlas) (sprite.width / 4).coerceAtLeast(1) else sprite.width
+    val frameHeight = if (atlas) (sprite.height / 2).coerceAtLeast(1) else sprite.height
+    val scale = size / maxOf(frameWidth, frameHeight)
+    val width = (if (atlas) size else frameWidth * scale).roundToInt().coerceAtLeast(1)
+    val height = (if (atlas) size else frameHeight * scale).roundToInt().coerceAtLeast(1)
     val left = (center.x - width / 2f).roundToInt()
     val top = (center.y - height / 2f).roundToInt()
     drawImage(
         image = sprite,
-        srcOffset = IntOffset(column * frameWidth, row * frameHeight),
+        srcOffset = IntOffset.Zero,
         srcSize = IntSize(frameWidth, frameHeight),
-        dstOffset = IntOffset(left, top),
+        dstOffset = IntOffset(left + strikeOffset.x.roundToInt(), top + strikeOffset.y.roundToInt()),
         dstSize = IntSize(width, height)
     )
-    val healthRatio = (troop.health / troop.maxHealth).coerceIn(0f, 1f)
+    val healthRatio = (health / maxHealth).coerceIn(0f, 1f)
     val barWidth = size * 0.72f
     val barHeight = 3.dp.toPx()
     val barTop = top.toFloat() - barHeight - 2.dp.toPx()
@@ -1157,10 +1285,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTroopSprite(
 private fun ArenaMapCanvas(
     map: MatchMap,
     playerNumber: Int,
-    gameState: MatchGameSnapshot?,
-    previousGameState: MatchGameSnapshot?,
-    previousSnapshotAtMs: Long,
-    latestSnapshotAtMs: Long,
+    motion: ArenaMotionTimeline,
     animationFrame: State<Long>,
     destroyedWallOwners: Set<Int>,
     towerPlacements: List<ArenaTowerPlacement>,
@@ -1174,21 +1299,23 @@ private fun ArenaMapCanvas(
     dragTargetValid: Boolean,
     canBuild: Boolean,
     coins: Int,
-    arrowTowerRangeFraction: Float,
-    cannonTowerRangeFraction: Float,
+    towerRanges: Map<String, Float>,
     onTapOwnSlot: (String) -> Unit,
     onTapPath: (Float) -> Unit,
     onInvalidPathTouch: () -> Unit,
     onPositioned: (LayoutCoordinates) -> Unit,
+    notice: String?,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val swordsmanSprite = remember(context) {
-        BitmapFactory.decodeResource(context.resources, R.drawable.espadachin_animaciones).asImageBitmap()
+        BitmapFactory.decodeResource(context.resources, R.drawable.espadachin_animaciones, BitmapFactory.Options().apply { inSampleSize = 2 }).asImageBitmap()
     }
     val escuderoSprite = remember(context) {
-        BitmapFactory.decodeResource(context.resources, R.drawable.escudero_animaciones).asImageBitmap()
+        BitmapFactory.decodeResource(context.resources, R.drawable.escudero_animaciones, BitmapFactory.Options().apply { inSampleSize = 2 }).asImageBitmap()
     }
+    val ramSprite = remember(context) { BitmapFactory.decodeResource(context.resources, R.drawable.carta_ariete).asImageBitmap() }
+    val scoutSprite = remember(context) { BitmapFactory.decodeResource(context.resources, R.drawable.carta_exploradores).asImageBitmap() }
     val grass = painterResource(R.drawable.cesped)
     val treeOne = painterResource(R.drawable.arbol_01)
     val treeTwo = painterResource(R.drawable.arbol_02)
@@ -1197,16 +1324,36 @@ private fun ArenaMapCanvas(
     val rockOne = painterResource(R.drawable.rocas_01)
     val rockTwo = painterResource(R.drawable.rocas_02)
     val pad = painterResource(R.drawable.plataforma_torre)
-    val wallSegment = painterResource(R.drawable.muro_tramo_limpio)
+    val wallSegment = remember(context) {
+        val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.muro_tramo_limpio,
+            BitmapFactory.Options().apply { inSampleSize = 2 }).asImageBitmap()
+        // The decorative PNG has transparent margins at both ends.
+        val inset = (bitmap.width * 0.057f).roundToInt()
+        BitmapPainter(bitmap, IntOffset(inset, 0), IntSize(bitmap.width - 2 * inset, bitmap.height))
+    }
     val intactGate = painterResource(R.drawable.muro_puerta_intacto_v2)
     val destroyedGate = painterResource(R.drawable.muro_puerta_destruido_v2)
     val blueCastle = painterResource(R.drawable.castillo_azul)
     val redCastle = painterResource(R.drawable.castillo_rojo)
-    val blueArrow = painterResource(R.drawable.torre_flechas_azul)
-    val redArrow = painterResource(R.drawable.torre_flechas_roja)
-    val blueCannon = painterResource(R.drawable.torre_canon_azul)
-    val redCannon = painterResource(R.drawable.torre_canon_roja)
-    val slotVisuals = buildList {
+    val resources = context.resources
+    val blueArrow = remember(resources) {
+        arenaTowerPainter(resources, R.drawable.torre_flechas_azul, IntOffset(133, 46), IntSize(855, 1317))
+    }
+    val redArrow = remember(resources) {
+        arenaTowerPainter(resources, R.drawable.torre_flechas_roja, IntOffset(130, 43), IntSize(848, 1314))
+    }
+    val blueCannon = remember(resources) {
+        arenaTowerPainter(resources, R.drawable.torre_canon_azul, IntOffset(90, 64), IntSize(941, 1283))
+    }
+    val redCannon = remember(resources) {
+        arenaTowerPainter(resources, R.drawable.torre_canon_roja, IntOffset(87, 59), IntSize(945, 1289))
+    }
+    val frost = remember(resources) { arenaTowerPainter(resources, R.drawable.carta_torre_escarcha) }
+    val ballista = remember(resources) { arenaTowerPainter(resources, R.drawable.carta_balista) }
+    val orderedTowers = remember(map, towerPlacements, playerNumber) {
+        arenaTowerDrawOrder(map, towerPlacements, playerNumber)
+    }
+    val slotVisuals = remember(map) { buildList {
         map.player1Slots.forEachIndexed { index, point ->
             val metadata = map.slotMetadata.firstOrNull { it.ownerPlayerNumber == 1 && it.slotIndex == index }
             add(ArenaSlotVisual(1, index, point, metadata?.id ?: "player1-$index"))
@@ -1217,40 +1364,120 @@ private fun ArenaMapCanvas(
         }
     }
 
+    }
     val currentOnTapOwnSlot by rememberUpdatedState(onTapOwnSlot)
     val currentOnTapPath by rememberUpdatedState(onTapPath)
     val currentOnInvalidPathTouch by rememberUpdatedState(onInvalidPathTouch)
+    val troopSelected by rememberUpdatedState(selectedTroopCard != null)
 
+    val terrain = remember(map, playerNumber, grass, treeOne, treeTwo, bushOne, bushTwo, rockOne, rockTwo) {
+        Modifier.drawWithCache {
+            cacheArenaRaster {
+                val canvasSize = size
+                with(grass) { draw(size = canvasSize) }
+                val boardWidth = minOf(size.width, size.height * 9f / 16f)
+                val boardLeft = (size.width - boardWidth) / 2f
+                fun oriented(point: MatchPoint): Offset {
+                    val x = if (playerNumber == 2) 1f - point.x else point.x
+                    val y = if (playerNumber == 2) 1f - point.y else point.y
+                    return Offset(boardLeft + x * boardWidth, y * size.height)
+                }
+                // Decorative art is behind the road, pads, gates, and castles.
+                map.decorations.sortedBy { it.point.y }.forEach { decoration ->
+                    val center = oriented(decoration.point)
+                    if (decoration.kind == "flower") {
+                        val variant = ((decoration.point.x * 997f + decoration.point.y * 619f).toInt() and 1) == 0
+                        drawArenaFlower(center, boardWidth * 0.018f * decoration.scale, variant)
+                        return@forEach
+                    }
+                    val painter = decorationPainter(
+                        decoration = decoration,
+                        treeOne = treeOne,
+                        treeTwo = treeTwo,
+                        bushOne = bushOne,
+                        bushTwo = bushTwo,
+                        rockOne = rockOne,
+                        rockTwo = rockTwo
+                    )
+                    val baseWidth = when (decoration.kind) {
+                        "tree" -> boardWidth * 0.14f
+                        "bush" -> boardWidth * 0.10f
+                        else -> boardWidth * 0.08f
+                    }
+                    val width = baseWidth * decoration.scale.coerceIn(0.5f, 1.5f)
+                    val aspect = painterAspect(painter)
+                    drawCenteredPainter(painter, center, width, width / aspect)
+                }
+                val road = Path().apply {
+                    map.path.forEachIndexed { index, point ->
+                        val position = oriented(point)
+                        if (index == 0) moveTo(position.x, position.y) else lineTo(position.x, position.y)
+                    }
+                }
+                val roadWidth = boardWidth * map.pathWidthFraction.coerceIn(0.04f, 0.15f)
+                drawPath(
+                    path = road,
+                    color = Color(0x553A2B20),
+                    style = Stroke(
+                        width = roadWidth * 1.30f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = road,
+                    color = Color(0xFF60452B),
+                    style = Stroke(
+                        width = roadWidth * 1.14f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = road,
+                    color = Color(0xFFC38C4D),
+                    style = Stroke(
+                        width = roadWidth,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = road,
+                    color = Color(0xFFD4A361),
+                    style = Stroke(
+                        width = roadWidth * 0.77f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+        }
+    }
     Box(modifier) {
+    Box(Modifier.fillMaxSize().then(terrain))
     Canvas(
         Modifier.fillMaxSize()
             .onGloballyPositioned(onPositioned)
-            .pointerInput(map.seed, playerNumber, slotVisuals) {
+            .pointerInput(map.seed, playerNumber) {
             detectTapGestures { tap ->
                 val boardWidth = minOf(size.width.toFloat(), size.height * 9f / 16f)
+                val station = pathStationForTouch(
+                    map, tap, playerNumber, (size.width - boardWidth) / 2f, boardWidth, size.height.toFloat()
+                )
+                if (troopSelected && station != null) {
+                    currentOnTapPath(station)
+                    return@detectTapGestures
+                }
                 val hitRadius = maxOf(boardWidth * map.slotDiameterFraction * 0.72f, 24.dp.toPx())
                 val hitTargets = arenaSlotTargets(map, playerNumber, size.width.toFloat(), size.height.toFloat(), hitRadius)
                 val selected = pickOwnSlot(MatchPoint(tap.x, tap.y), hitTargets, playerNumber)
                 if (selected != null) currentOnTapOwnSlot(selected.id)
-                else {
-                    val boardWidth = minOf(size.width.toFloat(), size.height * 9f / 16f)
-                    val boardLeft = (size.width - boardWidth) / 2f
-                    val station = pathStationForTouch(
-                        map = map,
-                        tap = tap,
-                        playerNumber = playerNumber,
-                        boardLeft = boardLeft,
-                        boardWidth = boardWidth,
-                        boardHeight = size.height.toFloat()
-                    )
-                    if (station != null) currentOnTapPath(station) else currentOnInvalidPathTouch()
-                }
+                else if (station != null) currentOnTapPath(station)
+                else currentOnInvalidPathTouch()
             }
         }
     ) {
-        val canvasSize = size
-        with(grass) { draw(size = canvasSize) }
-
         val boardWidth = minOf(size.width, size.height * 9f / 16f)
         val boardLeft = (size.width - boardWidth) / 2f
         val boardHeight = size.height
@@ -1261,82 +1488,7 @@ private fun ArenaMapCanvas(
             return Offset(boardLeft + x * boardWidth, y * boardHeight)
         }
 
-        fun screenOriented(point: MatchPoint): Offset {
-            val x = if (playerNumber == 2) 1f - point.x else point.x
-            val y = if (playerNumber == 2) 1f - point.y else point.y
-            return Offset(boardLeft + x * boardWidth, y * boardHeight)
-        }
-
-        // Decorative art is behind the road, pads, gates, and castles.
-        map.decorations.sortedBy { it.point.y }.forEach { decoration ->
-            val center = screenOriented(decoration.point)
-            if (decoration.kind == "flower") {
-                val variant = ((decoration.point.x * 997f + decoration.point.y * 619f).toInt() and 1) == 0
-                drawArenaFlower(center, boardWidth * 0.018f * decoration.scale, variant)
-                return@forEach
-            }
-            val painter = decorationPainter(
-                decoration = decoration,
-                treeOne = treeOne,
-                treeTwo = treeTwo,
-                bushOne = bushOne,
-                bushTwo = bushTwo,
-                rockOne = rockOne,
-                rockTwo = rockTwo
-            )
-            val baseWidth = when (decoration.kind) {
-                "tree" -> boardWidth * 0.14f
-                "bush" -> boardWidth * 0.10f
-                else -> boardWidth * 0.08f
-            }
-            val width = baseWidth * decoration.scale.coerceIn(0.5f, 1.5f)
-            val aspect = painterAspect(painter)
-            drawCenteredPainter(painter, center, width, width / aspect)
-        }
-
-        val road = Path().apply {
-            map.path.forEachIndexed { index, point ->
-                val position = oriented(point)
-                if (index == 0) moveTo(position.x, position.y) else lineTo(position.x, position.y)
-            }
-        }
         val roadWidth = boardWidth * map.pathWidthFraction.coerceIn(0.04f, 0.15f)
-        drawPath(
-            path = road,
-            color = Color(0x553A2B20),
-            style = Stroke(
-                width = roadWidth * 1.30f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-        drawPath(
-            path = road,
-            color = Color(0xFF60452B),
-            style = Stroke(
-                width = roadWidth * 1.14f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-        drawPath(
-            path = road,
-            color = Color(0xFFC38C4D),
-            style = Stroke(
-                width = roadWidth,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-        drawPath(
-            path = road,
-            color = Color(0xFFD4A361),
-            style = Stroke(
-                width = roadWidth * 0.77f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
 
         if (selectedTroopCard != null && map.pathTotalLength > 0f) {
             val ownStart = if (playerNumber == 1) 0f else map.pathTotalLength * 0.525f
@@ -1351,7 +1503,9 @@ private fun ArenaMapCanvas(
                 width = roadWidth * 1.18f, cap = StrokeCap.Round, join = StrokeJoin.Round
             ))
             val forbiddenPath = Path().apply {
-                pathSectionPoints(map, map.pathTotalLength * 0.475f, map.pathTotalLength * 0.525f)
+                val forbiddenStart = if (playerNumber == 1) ownEnd else 0f
+                val forbiddenEnd = if (playerNumber == 1) map.pathTotalLength else ownStart
+                pathSectionPoints(map, forbiddenStart, forbiddenEnd)
                     .forEachIndexed { index, point ->
                         val position = oriented(point)
                         if (index == 0) moveTo(position.x, position.y) else lineTo(position.x, position.y)
@@ -1371,14 +1525,12 @@ private fun ArenaMapCanvas(
             val activeTowerCard = draggedTowerCard ?: selectedTowerCard
             val slotIsOccupiedOrPending = towerPlacements.any { it.slotId == slot.id } || slot.id in pendingSlotIds
             val selectedTower = towerPlacements.firstOrNull { it.slotId == slot.id && it.ownerPlayerNumber == playerNumber }
-            val selectedTowerCardKind = selectedTower?.let {
-                if (it.kind == ArenaTowerKind.ARROW) MatchTowerCard.ARROW_TOWER else MatchTowerCard.CANNON_TOWER
-            }
+            val selectedTowerCardKind = selectedTower?.kind?.card
             val rangeCard = if (isTarget) activeTowerCard ?: selectedTowerCardKind else selectedTowerCardKind ?: activeTowerCard
-            val rangeFraction = when (rangeCard) {
-                MatchTowerCard.ARROW_TOWER -> arrowTowerRangeFraction
-                MatchTowerCard.CANNON_TOWER -> cannonTowerRangeFraction
-                null -> map.towerRangeFraction
+            val rangeFraction = towerRanges[rangeCard?.wireId] ?: when (rangeCard) {
+                MatchTowerCard.CANNON_TOWER, MatchTowerCard.FROST_TOWER -> map.towerRangeFraction * 0.8f
+                MatchTowerCard.BALLISTA_TOWER -> map.towerRangeFraction * 0.92f
+                else -> map.towerRangeFraction
             }
             if (slot.ownerPlayerNumber == playerNumber && slot.id == selectedSlotId && towerInSlot && rangeFraction > 0f) {
                 val rangeRadius = boardWidth * rangeFraction
@@ -1411,46 +1563,77 @@ private fun ArenaMapCanvas(
             drawCircle(ownerColor, padWidth * 0.53f, center, style = Stroke(width = 2.5.dp.toPx()))
         }
 
-        // Castles sit behind their wall so the masonry reads as one continuous barrier.
-        drawCenteredPainter(blueCastle, oriented(map.player1Castle), boardWidth * 0.22f, boardWidth * 0.22f)
-        drawCenteredPainter(redCastle, oriented(map.player2Castle), boardWidth * 0.22f, boardWidth * 0.22f)
 
-        drawContinuousWall(
-            centerY = oriented(map.player1WallGate).y,
-            canvasWidth = size.width,
-            wallHeight = boardWidth * 0.115f,
-            gateWidth = boardWidth * 0.19f,
-            roadOpeningWidth = boardWidth * 0.15f,
-            segment = wallSegment,
-            gate = if (1 in destroyedWallOwners) destroyedGate else intactGate,
-            destroyed = 1 in destroyedWallOwners
-        )
-        drawContinuousWall(
-            centerY = oriented(map.player2WallGate).y,
-            canvasWidth = size.width,
-            wallHeight = boardWidth * 0.115f,
-            gateWidth = boardWidth * 0.19f,
-            roadOpeningWidth = boardWidth * 0.15f,
-            segment = wallSegment,
-            gate = if (2 in destroyedWallOwners) destroyedGate else intactGate,
-            destroyed = 2 in destroyedWallOwners
-        )
+    }
 
-        towerPlacements.forEach { tower ->
-            val slots = if (tower.ownerPlayerNumber == 1) map.player1Slots else map.player2Slots
-            val slot = slots.getOrNull(tower.slotIndex) ?: return@forEach
+    val structures = remember(map, playerNumber, destroyedWallOwners, wallSegment,
+        intactGate, destroyedGate, blueCastle, redCastle) {
+        Modifier.drawWithCache {
+            cacheArenaRaster {
+                val boardWidth = minOf(size.width, size.height * 9f / 16f)
+                val boardLeft = (size.width - boardWidth) / 2f
+                fun oriented(point: MatchPoint): Offset {
+                    val x = if (playerNumber == 2) 1f - point.x else point.x
+                    val y = if (playerNumber == 2) 1f - point.y else point.y
+                    return Offset(boardLeft + x * boardWidth, y * size.height)
+                }
+                val castleSize = boardWidth * 0.22f
+                val localCastle = if (playerNumber == 1) blueCastle else redCastle
+                val localCastlePoint = if (playerNumber == 1) map.player1Castle else map.player2Castle
+                val opponentCastle = if (playerNumber == 1) redCastle else blueCastle
+                val opponentCastlePoint = if (playerNumber == 1) map.player2Castle else map.player1Castle
+                drawCenteredPainter(opponentCastle, oriented(opponentCastlePoint), castleSize, castleSize)
+                drawContinuousWall(
+                    center = oriented(map.player1WallGate),
+                    canvasWidth = size.width,
+                    wallHeight = boardWidth * 0.115f,
+                    gateWidth = boardWidth * 0.19f,
+                    segment = wallSegment,
+                    gate = if (1 in destroyedWallOwners) destroyedGate else intactGate
+                )
+                drawContinuousWall(
+                    center = oriented(map.player2WallGate),
+                    canvasWidth = size.width,
+                    wallHeight = boardWidth * 0.115f,
+                    gateWidth = boardWidth * 0.19f,
+                    segment = wallSegment,
+                    gate = if (2 in destroyedWallOwners) destroyedGate else intactGate
+                )
+                drawCenteredPainter(localCastle, oriented(localCastlePoint), castleSize, castleSize)
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize().then(structures))
+
+    Canvas(Modifier.fillMaxSize()) {
+        val boardWidth = minOf(size.width, size.height * 9f / 16f)
+        val boardLeft = (size.width - boardWidth) / 2f
+        val towerHeight = boardWidth * ARENA_TOWER_HEIGHT_FRACTION
+        for ((tower, point) in orderedTowers) {
             val painter = when (tower.kind) {
                 ArenaTowerKind.ARROW -> if (tower.ownerPlayerNumber == 1) blueArrow else redArrow
                 ArenaTowerKind.CANNON -> if (tower.ownerPlayerNumber == 1) blueCannon else redCannon
+                ArenaTowerKind.FROST -> frost
+                ArenaTowerKind.BALLISTA -> ballista
             }
-            drawCenteredPainter(
-                painter,
-                oriented(slot),
-                boardWidth * ARENA_TOWER_WIDTH_FRACTION,
-                boardWidth * ARENA_TOWER_WIDTH_FRACTION / painterAspect(painter)
+            val center = Offset(boardLeft + point.x * boardWidth, point.y * size.height)
+            val towerWidth = towerHeight * painterAspect(painter)
+            if (tower.kind == ArenaTowerKind.FROST || tower.kind == ArenaTowerKind.BALLISTA) {
+                val team = if (tower.ownerPlayerNumber == 1) Color(0xFF59A3FF) else Color(0xFFF47766)
+                drawCircle(team, towerWidth * 0.49f, center, style = Stroke(2.dp.toPx()))
+            }
+            // Anchor the center of the ground footprint to the slot, below the sprite midpoint.
+            val baseX = when (tower.kind) {
+                ArenaTowerKind.ARROW -> 0.48f
+                ArenaTowerKind.BALLISTA -> 0.54f
+                else -> 0.50f
+            }
+            val imageCenter = center + Offset(
+                towerWidth * (0.50f - baseX),
+                towerHeight * (0.50f - 0.90f)
             )
+            drawCenteredPainter(painter, imageCenter, towerWidth, towerHeight)
         }
-
     }
 
     Canvas(Modifier.fillMaxSize().zIndex(1f).testTag("arenaEntities")) {
@@ -1463,64 +1646,93 @@ private fun ArenaMapCanvas(
             return Offset(boardLeft + x * boardWidth, y * size.height)
         }
 
-        val elapsedSinceSnapshot = (SystemClock.elapsedRealtime() - latestSnapshotAtMs).coerceIn(0L, 1_000L).toFloat()
-        val transitionMs = (latestSnapshotAtMs - previousSnapshotAtMs).toFloat().coerceIn(50f, 1_000f)
-        val fraction = if (previousGameState == null || previousSnapshotAtMs == 0L) 1f
-            // Continue the last short segment locally between server snapshots.
-            // This removes visible stop-and-go without changing authoritative movement.
-            else (elapsedSinceSnapshot / transitionMs).coerceIn(0f, 1.25f)
-
-        gameState?.troops?.forEach { troop ->
-            val prior = previousGameState?.troops?.firstOrNull { it.id == troop.id }
-            // The server snapshot already includes normalized world coordinates for this exact
-            // troop. Interpolate those coordinates instead of reconstructing its position from
-            // pathDistance, which depends on the client having identical path-length units.
-            val point = prior?.let {
-                MatchPoint(
-                    it.point.x + (troop.point.x - it.point.x) * fraction,
-                    it.point.y + (troop.point.y - it.point.y) * fraction
-                )
-            } ?: troop.point
+        val frame = motion.frame(SystemClock.elapsedRealtime())
+        val fraction = frame?.fraction ?: 1f
+        frame?.latest?.snapshot?.troops?.forEach { current ->
+            val troop = frame.after.troopsById[current.id] ?: current
+            val prior = frame.before.troopsById[troop.id]
+            val start = prior?.pathDistance
+            val end = troop.pathDistance
+            val point = if (start != null && end != null && fraction < 1f) {
+                pointAtMapDistance(map, start + (end - start) * fraction) ?: troop.point
+            } else troop.point
             val health = prior?.let { it.health + (troop.health - it.health) * fraction } ?: troop.health
-            val presentedTroop = troop.copy(point = point, health = health)
             val center = oriented(point)
             val ownerColor = if (troop.ownerPlayerNumber == 1) Color(0xFF4E9BFF) else Color(0xFFFF6759)
             drawCircle(Color(0x8E101820), boardWidth * 0.056f, Offset(center.x, center.y + boardWidth * 0.032f))
             drawCircle(ownerColor, boardWidth * 0.048f, center)
             drawCircle(Color(0xFF1D2733), boardWidth * 0.048f, center, style = Stroke(width = 1.5.dp.toPx()))
-            val sprite = if (troop.card == MatchTroopCard.ESCUDERO.wireId) escuderoSprite else swordsmanSprite
-            drawTroopSprite(sprite, presentedTroop, center, boardWidth * 0.105f)
+            val sprite = when (troop.card) {
+                MatchTroopCard.ESCUDERO.wireId -> escuderoSprite
+                MatchTroopCard.ARIETE.wireId -> ramSprite
+                MatchTroopCard.EXPLORADORES.wireId -> scoutSprite
+                else -> swordsmanSprite
+            }
+            val attackTime = troop.lastAttackAtElapsedMs?.takeIf { it <= frame.elapsedMs }
+                ?: prior?.lastAttackAtElapsedMs
+            val attackAge = attackTime?.let { frame.elapsedMs - it }
+            val direction = if (attackAge != null && attackAge in 0L..<280L && end != null) {
+                val forward = if (troop.ownerPlayerNumber == 1) 1f else -1f
+                val ahead = pointAtMapDistance(map, (end + forward * map.pathTotalLength * 0.012f)
+                    .coerceIn(0f, map.pathTotalLength))
+                val vector = ahead?.let { oriented(it) - oriented(troop.point) } ?: Offset.Zero
+                val length = vector.getDistance()
+                if (length > 0.01f) vector / length else Offset.Zero
+            } else Offset.Zero
+            val strike = if (direction != Offset.Zero && attackAge != null) {
+                direction * (boardWidth * 0.022f * (1f - attackAge / 280f))
+            } else Offset.Zero
+            drawTroopSprite(sprite, health, troop.maxHealth, center, boardWidth * 0.105f,
+                atlas = sprite !== ramSprite && sprite !== scoutSprite, strikeOffset = strike)
+            if (direction != Offset.Zero && attackAge != null) {
+                val impact = center + direction * (boardWidth * 0.058f)
+                val cross = Offset(-direction.y, direction.x) * (boardWidth * 0.014f)
+                val sweep = direction * (boardWidth * 0.012f)
+                val opacity = (1f - attackAge / 280f).coerceIn(0f, 1f)
+                drawLine(Color(0xFFFFD477).copy(alpha = opacity), impact - cross - sweep,
+                    impact + cross + sweep, strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color(0xFFFFF3C9).copy(alpha = opacity), impact - cross * 0.55f,
+                    impact + cross * 0.55f + sweep, strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
+            }
         }
         debugTroopPreviews.forEach { preview ->
             val point = pointAtMapDistance(map, preview.pathDistance) ?: return@forEach
             val center = oriented(point)
             val health = if (preview.card == MatchTroopCard.ESCUDERO.wireId) 110f else 60f
-            val visualTroop = MatchGameTroop(
-                id = preview.id,
-                ownerPlayerNumber = preview.ownerPlayerNumber,
-                card = preview.card,
-                point = point,
-                health = health,
-                maxHealth = health,
-                pathDistance = preview.pathDistance
-            )
             val ownerColor = if (preview.ownerPlayerNumber == 1) Color(0xFF4E9BFF) else Color(0xFFFF6759)
             drawCircle(Color(0x8E101820), boardWidth * 0.056f, Offset(center.x, center.y + boardWidth * 0.032f))
             drawCircle(ownerColor, boardWidth * 0.048f, center)
             drawCircle(Color(0xFF1D2733), boardWidth * 0.048f, center, style = Stroke(width = 1.5.dp.toPx()))
             val sprite = if (preview.card == MatchTroopCard.ESCUDERO.wireId) escuderoSprite else swordsmanSprite
-            drawTroopSprite(sprite, visualTroop, center, boardWidth * 0.105f)
+            drawTroopSprite(sprite, health, health, center, boardWidth * 0.105f)
         }
-        gameState?.projectiles?.forEach { projectile ->
+        frame?.latest?.snapshot?.projectiles?.forEach { current ->
+            val projectile = frame.after.projectilesById[current.id] ?: current
             val start = oriented(projectile.from)
             val end = oriented(projectile.to)
-            val progress = (projectile.progress + elapsedSinceSnapshot / 400f).coerceIn(0f, 1f)
+            val priorProgress = frame.before.projectilesById[projectile.id]?.progress
+            val progress = if (priorProgress == null) projectile.progress
+                else (priorProgress + (projectile.progress - priorProgress) * fraction).coerceIn(0f, 1f)
             val x = start.x + (end.x - start.x) * progress
             val y = start.y + (end.y - start.y) * progress
-            val color = if (projectile.card == MatchTowerCard.ARROW_TOWER.wireId) Color(0xFFFFE58B) else Color(0xFFFF7C34)
+            val color = when (projectile.card) {
+                MatchTowerCard.FROST_TOWER.wireId -> Color(0xFF8AEBFF)
+                MatchTowerCard.CANNON_TOWER.wireId -> Color(0xFFFF7C34)
+                else -> Color(0xFFFFE58B)
+            }
             drawCircle(color, boardWidth * 0.012f, Offset(x, y))
             drawCircle(Color.White.copy(alpha = 0.75f), boardWidth * 0.005f, Offset(x, y))
         }
+    }
+    if (notice != null) {
+        Text(
+            text = notice,
+            modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(10.dp)).background(Color(0xF11B2633))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            color = Color(0xFFFFE6A3), fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
     }
     }
 }
@@ -1557,6 +1769,44 @@ private fun DrawScope.drawArenaFlower(center: Offset, size: Float, variant: Bool
     drawCircle(Color(0xFF70452A), size * 0.16f, center)
 }
 
+/** Rasterize the largely static art once instead of replaying every sprite each frame. */
+private fun CacheDrawScope.cacheArenaRaster(paint: DrawScope.() -> Unit): DrawResult {
+    val logicalSize = size
+    if (logicalSize.width < 1f || logicalSize.height < 1f) return onDrawBehind {}
+    val scale = minOf(1f, 720f / logicalSize.width)
+    val width = (logicalSize.width * scale).roundToInt().coerceAtLeast(1)
+    val height = (logicalSize.height * scale).roundToInt().coerceAtLeast(1)
+    val bitmap = ImageBitmap(width, height)
+    try {
+        CanvasDrawScope().draw(this, layoutDirection, GraphicsCanvas(bitmap), logicalSize) {
+            withTransform({
+                scale(width / logicalSize.width, height / logicalSize.height, Offset.Zero)
+            }, paint)
+        }
+    } catch (_: IllegalArgumentException) {
+        // Some Android images can only be drawn by a hardware canvas.
+        val layer = obtainGraphicsLayer()
+        layer.record { paint() }
+        return onDrawBehind { drawLayer(layer) }
+    }
+    val screen = IntSize(logicalSize.width.roundToInt(), logicalSize.height.roundToInt())
+    return onDrawBehind { drawImage(bitmap, dstSize = screen) }
+}
+
+private fun arenaTowerPainter(
+    resources: Resources,
+    resource: Int,
+    sourceOffset: IntOffset = IntOffset.Zero,
+    sourceSize: IntSize? = null
+): BitmapPainter {
+    val bitmap = BitmapFactory.decodeResource(resources, resource).asImageBitmap()
+    // The full-size team sprites have transparent margins, so center their visible crop.
+    return BitmapPainter(
+        bitmap, sourceOffset, sourceSize ?: IntSize(bitmap.width, bitmap.height),
+        filterQuality = FilterQuality.High
+    )
+}
+
 private fun painterAspect(painter: Painter): Float {
     val intrinsic = painter.intrinsicSize
     return if (intrinsic.width.isFinite() && intrinsic.height.isFinite() && intrinsic.height > 0f) {
@@ -1567,43 +1817,36 @@ private fun painterAspect(painter: Painter): Float {
 }
 
 private fun DrawScope.drawContinuousWall(
-    centerY: Float,
+    center: Offset,
     canvasWidth: Float,
     wallHeight: Float,
     gateWidth: Float,
-    roadOpeningWidth: Float,
     segment: Painter,
-    gate: Painter,
-    destroyed: Boolean
+    gate: Painter
 ) {
-    val centerX = canvasWidth / 2f
-    val openingLeft = centerX - roadOpeningWidth / 2f
-    val openingRight = centerX + roadOpeningWidth / 2f
-
-    // The transparent PNG is the only wall surface. Do not paint a rectangular
-    // backdrop behind it: that was the gray halo visible around the masonry.
+    // Wings meet the stone jambs. The opening stays clear in both gate states.
+    val halfOpening = gateWidth * 0.33f
+    val leftEdge = center.x - halfOpening
+    val rightEdge = center.x + halfOpening
     val tileWidth = wallHeight * painterAspect(segment)
-    val overlap = 2.dp.toPx()
-    fun tileSpan(start: Float, end: Float) {
-        var x = start
-        while (x < end) {
-            val width = minOf(tileWidth + overlap, end - x + overlap)
-            val center = Offset(x + width / 2f, centerY)
-            drawCenteredPainter(segment, center, width, wallHeight)
-            x += tileWidth - overlap
+    val overlap = 1.dp.toPx()
+    val step = (tileWidth - overlap).coerceAtLeast(1f)
+    clipRect(right = leftEdge) {
+        var edge = leftEdge
+        while (edge > 0) {
+            drawCenteredPainter(segment, Offset(edge - tileWidth / 2f, center.y), tileWidth, wallHeight)
+            edge -= step
         }
     }
-    if (destroyed) {
-        tileSpan(0f, openingLeft + overlap)
-        tileSpan(openingRight - overlap, canvasWidth)
-    } else {
-        tileSpan(0f, canvasWidth)
+    clipRect(left = rightEdge, right = canvasWidth) {
+        var edge = rightEdge
+        while (edge < canvasWidth) {
+            drawCenteredPainter(segment, Offset(edge + tileWidth / 2f, center.y), tileWidth, wallHeight)
+            edge += step
+        }
     }
-
-    val gateHeight = gateWidth / painterAspect(gate)
-    drawCenteredPainter(gate, Offset(centerX, centerY), gateWidth, gateHeight)
+    drawCenteredPainter(gate, center, gateWidth, gateWidth / painterAspect(gate))
 }
-
 private fun DrawScope.drawCenteredPainter(
     painter: Painter,
     center: Offset,

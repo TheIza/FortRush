@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WebSocketProbe } from "./src/index.mjs";
 import { createSharedMap } from "./src/shared-map.mjs";
+import { MATCH_BALANCE } from "./src/match-balance.mjs";
+import { gateStation } from "./src/match-engine.mjs";
 
 function makeSocket(uid = null) {
   let attachment = { uid, queueSequence: null, matchId: null, playerNumber: null };
@@ -48,6 +50,7 @@ test("two distinct Firebase UIDs create one match and receive its same ID", asyn
 
   await probe.authenticate(second.socket, second.attachment, { type: "auth", token: "firebase-token-two" });
   assert.equal(second.messages[0].type, "auth.ok");
+  assert.equal(second.messages[0].onlineProtocol, 1);
   assert.equal(second.attachment.uid, "uid-two");
 
   await probe.joinQueue(first.socket, first.attachment, { requestId: "join-one" });
@@ -62,6 +65,45 @@ test("two distinct Firebase UIDs create one match and receive its same ID", asyn
   const matchFound = [...first.messages, ...second.messages].filter((message) => message.type === "match.found");
   assert.equal(matchFound.length, 2);
   assert.deepEqual(new Set(matchFound.map((message) => message.matchId)), new Set([match.matchId]));
+});
+
+test("online fixes separate decks and uses the same balance and wall gates as LAN", async () => {
+  const first = makeSocket("uid-one");
+  const second = makeSocket("uid-two");
+  const { context, storage } = makeContext([first.socket, second.socket]);
+  const probe = new WebSocketProbe(context, {});
+  const firstDeck = ["ariete", "exploradores", "frost_tower", "ballista_tower"];
+  const secondDeck = ["espadachin", "escudero", "arrow_tower", "cannon_tower"];
+
+  await probe.joinQueue(first.socket, first.attachment, { requestId: "invalid", deck: ["ariete", "ariete", "frost_tower", "ballista_tower"] });
+  assert.equal(first.messages.at(-1).code, "INVALID_DECK");
+  assert.deepEqual(storage.get("queue"), []);
+  await probe.joinQueue(first.socket, first.attachment, { requestId: "one", deck: firstDeck });
+  await probe.joinQueue(second.socket, second.attachment, { requestId: "two", deck: secondDeck });
+  for (const [peer, id] of [[first, "one"], [second, "two"]]) {
+    await probe.markLoaded(peer.socket, peer.attachment, { requestId: id });
+  }
+  for (let second = 0; second < 3; second++) await probe.alarm();
+  const startFirst = first.messages.find(message => message.type === "game_start");
+  const startSecond = second.messages.find(message => message.type === "game_start");
+  assert.deepEqual(startFirst.deck, firstDeck);
+  assert.deepEqual(startSecond.deck, secondDeck);
+  assert.deepEqual(startFirst.map, startSecond.map);
+  assert.deepEqual(startFirst.balance, MATCH_BALANCE);
+  const match = storage.get("match");
+  const { path, wallGates, slots } = match.map;
+  assert.equal(match.wallStations.player1, gateStation(path, wallGates.player1));
+  assert.equal(match.wallStations.player2, gateStation(path, wallGates.player2));
+
+  const slotId = slots.find(slot => slot.owner === "player1").id;
+  await probe.buildTower(first.socket, first.attachment, { actionId: "foreign-tower", slotId, card: "arrow_tower" });
+  assert.equal(first.messages.at(-1).reason, "CARD_NOT_IN_DECK");
+  await probe.deployTroop(first.socket, first.attachment, { actionId: "foreign-troop", card: "escudero", position: 0.1 });
+  assert.equal(first.messages.at(-1).reason, "CARD_NOT_IN_DECK");
+  assert.equal(match.players[0].coinsSpent, 0);
+  await probe.buildTower(first.socket, first.attachment, { actionId: "own-tower", slotId, card: "frost_tower" });
+  assert.equal(match.towers[0].card, "frost_tower");
+  assert.equal(match.players[0].coinsSpent, MATCH_BALANCE.cards.towers.frost_tower.cost);
 });
 
 test("authentication rejects a second socket for the same Firebase UID", async () => {

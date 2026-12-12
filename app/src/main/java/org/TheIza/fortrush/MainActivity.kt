@@ -1,6 +1,10 @@
 package org.TheIza.fortrush
 
 import android.os.Bundle
+import android.os.Build
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -11,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -54,11 +59,27 @@ class MainActivity : ComponentActivity() {
                     onDispose { auth.removeAuthStateListener(listener) }
                 }
                 val uid = auth.currentUser?.uid.orEmpty()
+                var localNetworkPermissionResult by remember { mutableStateOf<Boolean?>(null) }
+                val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted -> localNetworkPermissionResult = granted }
+                val localNetworkPermissionGranted = Build.VERSION.SDK_INT < 37 ||
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        LOCAL_NETWORK_PERMISSION
+                    ) == PackageManager.PERMISSION_GRANTED
                 if (signedIn && uid.isNotBlank()) {
                     FortRushApp(userId = uid, onSignOut = {
                         loginStatus = ""
                         auth.signOut()
-                    })
+                    },
+                        localNetworkPermissionGranted = localNetworkPermissionGranted,
+                        localNetworkPermissionResult = localNetworkPermissionResult,
+                        onRequestLocalNetworkPermission = {
+                            localNetworkPermissionResult = null
+                            localNetworkPermissionLauncher.launch(LOCAL_NETWORK_PERMISSION)
+                        }
+                    )
                 } else {
                     WelcomeScreen(onGoogleSignInClick = ::startGoogleSignIn, loginStatus = loginStatus)
                 }
@@ -112,5 +133,9 @@ class MainActivity : ComponentActivity() {
                 loginStatus = if (result.user != null) "" else getString(R.string.login_error_user)
             }
             .addOnFailureListener { loginStatus = getString(R.string.login_error_firebase) }
+    }
+
+    private companion object {
+        const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
     }
 }
