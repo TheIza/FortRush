@@ -222,10 +222,4 @@ Comprobación real: :app:assembleDebug --offline terminó correctamente. APK ind
 
 las imágenes y se revisaron visualmente las diez páginas: portada 1, índice 2, apartados 3–10. Evidencias y PDF en staging/icono-y-fotos-2026-12-16, fuera de Git. No se cambió la APK ni se validó multijugador mediante estas capturas.
 
-## 16/12/2026 — Preguntas de evaluación sobre la IA
 
-Petición: comprobar si la presentación responde a cinco preguntas sobre herramientas de IA, idea inicial, prompts y respuestas, investigación tecnológica propia y revisión de primeros resultados. La idea y los fallos estaban descritos parcialmente; se añadió la sección 6 con cinco respuestas explícitas, en las páginas 11–13 del mismo Google Doc. Se conservaron las ediciones previas de la persona autora.
-
-Se incluyeron fragmentos auténticos de prompts y resultados resumidos, sin inventar respuestas literales ni presentar la bitácora como una exportación completa del chat. La persona autora confirmó que investigó Cloudflare al buscar una alternativa al tiempo de reactivación de Render tras inactividad y revisó la información de sus servicios gratuitos. Se recoge como experiencia comunicada el 16/12, sin asignar una fecha no respaldada a esa investigación; se habla de cuotas de uso, no de tokens de IA.
-
-Comprobación real: lectura de las cinco respuestas insertadas, ausencia del marcador pendiente sobre investigación personal, exportación PDF y revisión visual de las páginas 11–13. La presentación tiene 13 páginas. No se modificaron código ni APK. Evidencias privadas: staging/icono-y-fotos-2026-12-16/documento-preguntas-ia.pdf y revision-preguntas.png, fuera de Git.
