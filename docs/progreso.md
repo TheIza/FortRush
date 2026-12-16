@@ -438,3 +438,13 @@ Servicio de recompensas publicado en 4d5baf1e-32fd-4a44-a9fe-52327e0d8fa0; salud
 Se añadió una guía breve en README.md y el informe DOCUMENTACION/CIERRE_ENTREGA_2026-12-12.md con mediciones, limitaciones y mejoras pequeñas propuestas, sin implementarlas. Para la entrega se recomienda no ampliar el juego y repetir solo las comprobaciones críticas restantes.
 
 Cierre adicional: el valor predeterminado de API en Gradle apunta al Worker publicado, conservando las propiedades locales existentes; se evita que una copia nueva del repositorio use el antiguo servidor local del emulador.
+
+## 16/12/2026 — Icono Android definitivo
+
+Prompt resumido: usar el escudo verde con torres azul/roja y rayo como ICONO del juego porque la APK anterior conservaba el antiguo.
+
+Se incorpora la imagen original sin modificar y se conectan los recursos del launcher normal, redondo y adaptativo. El fondo del icono es verde y el primer plano respeta el margen de la máscara adaptativa. Se conserva el resto de imágenes de la interfaz.
+
+Archivos: app/src/main/res/drawable-nodpi/fort_rush_launcher_art.png, drawable/fort_rush_launcher.xml, drawable/fort_rush_icon_foreground.xml, drawable-v26/fort_rush_launcher.xml y values/fort_rush_launcher_colors.xml. Manifest mantiene icon y roundIcon apuntando al recurso actualizado.
+
+Comprobación real: :app:assembleDebug --offline terminó correctamente. APK independiente: FortRush-icono-nuevo-debug.apk, SHA256 D51750DDE477AFE4E80248833F7A41E69190107E09984A2271FE82D121ADBFA0. La primera instalación de comprobación se rechazó porque el emulador todavía estaba arrancando; pendiente validar la instalación y la máscara en móviles físicos. No se repiten pruebas de combate por tratarse de recursos de icono. Backup previo: staging/icono-y-fotos-2026-12-16/antes.bundle y local.patch, fuera del repositorio. Se preserva .idea/deploymentTargetSelector.xml sin incluirlo en el commit.

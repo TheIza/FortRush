@@ -1,6 +1,6 @@
 # FortRush · Bitácora de desarrollo con IA
 
-**Actualizada el 12 de diciembre de 2026.**
+**Actualizada el 16 de diciembre de 2026.**
 
 FortRush es un juego Android de defensa de torres 1v1 con cartas. Los dos jugadores comparten un camino generado para cada partida. En LAN, uno de los dispositivos ejecuta la simulación autoritativa con el motor JavaScript original. El interruptor **Online** elige si **Jugar** busca en Internet o en la red local. **Modo solitario** permite jugar contra **Enemigo bot**.
 
@@ -209,3 +209,13 @@ Pruebas: 83 del servidor, 34 JVM, 6 del puente LAN y 38 casos instrumentados dis
 Servicio de recompensas publicado en 4d5baf1e-32fd-4a44-a9fe-52327e0d8fa0; salud correcta y resultado sin autenticación rechazado con 401. El abono se comprobó con Firestore simulado; queda una victoria solitaria remunerada real y la comprobación mínima de la APK nueva en los dos móviles. Las desconexiones físicas superiores a 30 segundos siguen pendientes según la usuaria. Copia de restauración y evidencias privadas en segunda-beta-2026-12-12, fuera de Git.
 
 Se añadió una guía breve en README.md y el informe DOCUMENTACION/CIERRE_ENTREGA_2026-12-12.md con mediciones, limitaciones y mejoras pequeñas propuestas, sin implementarlas. Para la entrega se recomienda no ampliar el juego y repetir solo las comprobaciones críticas restantes.
+
+## 16/12/2026 — Icono Android definitivo
+
+Prompt resumido: usar el escudo verde con torres azul/roja y rayo como ICONO del juego porque la APK anterior conservaba el antiguo.
+
+Se incorpora la imagen original sin modificar y se conectan los recursos del launcher normal, redondo y adaptativo. El fondo del icono es verde y el primer plano respeta el margen de la máscara adaptativa. Se conserva el resto de imágenes de la interfaz.
+
+Archivos: app/src/main/res/drawable-nodpi/fort_rush_launcher_art.png, drawable/fort_rush_launcher.xml, drawable/fort_rush_icon_foreground.xml, drawable-v26/fort_rush_launcher.xml y values/fort_rush_launcher_colors.xml. Manifest mantiene icon y roundIcon apuntando al recurso actualizado.
+
+Comprobación real: :app:assembleDebug --offline terminó correctamente. APK independiente: FortRush-icono-nuevo-debug.apk, SHA256 D51750DDE477AFE4E80248833F7A41E69190107E09984A2271FE82D121ADBFA0. La primera instalación de comprobación se rechazó porque el emulador todavía estaba arrancando; pendiente validar la instalación y la máscara en móviles físicos. No se repiten pruebas de combate por tratarse de recursos de icono. Backup previo: staging/icono-y-fotos-2026-12-16/antes.bundle y local.patch, fuera del repositorio. Se preserva .idea/deploymentTargetSelector.xml sin incluirlo en el commit.

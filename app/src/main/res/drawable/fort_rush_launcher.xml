@@ -3,11 +3,11 @@
     <item>
         <shape>
             <size android:width="48dp" android:height="48dp" />
-            <solid android:color="#101D31" />
+            <solid android:color="#174F2B" />
             <corners android:radius="11dp" />
         </shape>
     </item>
     <item android:left="2dp" android:top="2dp" android:right="2dp" android:bottom="2dp">
-        <bitmap android:gravity="fill" android:src="@drawable/fort_rush_crest" />
+        <bitmap android:gravity="fill" android:src="@drawable/fort_rush_launcher_art" />
     </item>
 </layer-list>
