@@ -448,3 +448,11 @@ Se incorpora la imagen original sin modificar y se conectan los recursos del lau
 Archivos: app/src/main/res/drawable-nodpi/fort_rush_launcher_art.png, drawable/fort_rush_launcher.xml, drawable/fort_rush_icon_foreground.xml, drawable-v26/fort_rush_launcher.xml y values/fort_rush_launcher_colors.xml. Manifest mantiene icon y roundIcon apuntando al recurso actualizado.
 
 Comprobación real: :app:assembleDebug --offline terminó correctamente. APK independiente: FortRush-icono-nuevo-debug.apk, SHA256 D51750DDE477AFE4E80248833F7A41E69190107E09984A2271FE82D121ADBFA0. La primera instalación de comprobación se rechazó porque el emulador todavía estaba arrancando; pendiente validar la instalación y la máscara en móviles físicos. No se repiten pruebas de combate por tratarse de recursos de icono. Backup previo: staging/icono-y-fotos-2026-12-16/antes.bundle y local.patch, fuera del repositorio. Se preserva .idea/deploymentTargetSelector.xml sin incluirlo en el commit.
+
+## 16/12/2026 — Capturas en el documento de presentación
+
+Petición: insertar las fotos en el Google Doc de FortRush, sin cursor ni bordes azules. Se actualizó el documento existente 1fJxneMxx9asO-nPm1jW0uLBcm_FWIuLPUBtXnkdbkIs conservando su texto: logo de portada, Inicio, cartas y cofre, dos caminos distintos, despliegue de tropas, torre construida, ataque al muro, resultado y comparación de menús. Hay nueve objetos de imagen; varias composiciones reúnen dos capturas.
+
+Las capturas actuales se obtuvieron directamente del emulador mediante ADB; también se utilizaron capturas anteriores de pruebas para el cofre, los golpes al muro y la evolución. No se modificó código de la aplicación para producirlas. La captura de Windows no devolvió Android Studio y se descartó sin subirla. Siguen pendientes los espacios de Android Studio, muerte súbita y una foto real de dos móviles físicos; no se sustituyeron por imágenes inventadas.
+
+Verificación: lectura de los objetos insertados y exportación PDF. Se corrigieron dos saltos causados por la altura de las imágenes y se revisaron visualmente las diez páginas: portada 1, índice 2, apartados 3–10. Evidencias y PDF en staging/icono-y-fotos-2026-12-16, fuera de Git. No se cambió la APK ni se validó multijugador mediante estas capturas.
