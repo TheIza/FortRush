@@ -1,6 +1,10 @@
 # FortRush · Bitácora de desarrollo con IA
 
-**Actualizada el 16 de diciembre de 2026.**
+**Actualizada el 19 de diciembre de 2026.**
+
+## 19/12/2026 — Destello blanco entre pantallas
+
+Prompt resumido: corregir el destello al cambiar de Cartas a Cofre y al cargar batallas, preservando los sistemas online y solitario. Se identificó que el cargador de imágenes entrega transparencia hasta terminar la decodificación. Se añadió un fondo opaco de ventana y app y se precargan tres fondos de navegación. `:app:assembleDebug :app:testDebugUnitTest` pasó; el APK se instaló y abrió en el emulador y se capturó Cofre. Queda pendiente medir la transición fotograma a fotograma y probar partidas reales. No hubo cambios en Cloudflare, Firebase, protocolo ni simulación.
 
 FortRush es un juego Android de defensa de torres 1v1 con cartas. Los dos jugadores comparten un camino generado para cada partida. En LAN, uno de los dispositivos ejecuta la simulación autoritativa con el motor JavaScript original. El interruptor **Online** elige si **Jugar** busca en Internet o en la red local. **Modo solitario** permite jugar contra **Enemigo bot**.
 

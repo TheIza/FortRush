@@ -9,6 +9,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,6 +81,7 @@ import org.TheIza.fortrush.ui.Screen.ArenaTowerKind
 import org.TheIza.fortrush.ui.Screen.ArenaTowerPlacement
 import org.TheIza.fortrush.ui.components.FortRushBottomBar
 import org.TheIza.fortrush.ui.components.FortRushScreenBackground
+import org.TheIza.fortrush.ui.components.GameImages
 import org.TheIza.fortrush.ui.components.NicknameConnectionErrorDialog
 import org.TheIza.fortrush.ui.components.NicknameDialog
 import org.TheIza.fortrush.ui.theme.FortRushTheme
@@ -116,6 +118,10 @@ fun FortRushApp(
     onRequestLocalNetworkPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    LaunchedEffect(context) {
+        listOf(R.drawable.fr_fondo_inicio, R.drawable.fr_fondo_cartas, R.drawable.fr_fondo_usuario)
+            .forEach { GameImages.load(context.applicationContext, it) }
+    }
     val deckStore = remember(context) { LocalDeckStore(context) }
     var selectedDeck by remember(userId, deckStore) { mutableStateOf(deckStore.load(userId)) }
     var activeDeck by remember(userId) { mutableStateOf(defaultMatchDeck) }
@@ -918,7 +924,7 @@ fun FortRushApp(
         if (!isLoading && loadError == null && profile?.nickname.isNullOrBlank()) showNicknameDialog = true
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF17232D))) {
         when {
             isLoading -> {
                 FortRushScreenBackground(R.drawable.fr_fondo_inicio)

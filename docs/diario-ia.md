@@ -1,5 +1,9 @@
 # FortRush — Diario de desarrollo con IA
 
+## 19/12/2026 — Destello blanco al navegar
+
+Petición: eliminar el fotograma blanco al pasar entre Cartas, Cofre y batalla sin afectar online o solitario. Codex revisó la composición de pantallas y la carga asíncrona de imágenes. Se decidió cubrir la ventana y la raíz con un color opaco y precargar los fondos de navegación, sin cambiar lógica de red ni combate. Compilación y tests unitarios Android completados. ADB permitió instalar y abrir el APK y capturar Cofre; aún falta comprobar una transición fotograma a fotograma y las partidas reales. No se atribuye a la usuaria ningún aprendizaje no comunicado.
+
 ## 18/11/2026 — Correcciones visuales y geometría de la arena
 
 ### Objetivo

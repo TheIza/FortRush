@@ -1,5 +1,11 @@
 # Progreso de FortRush
 
+## 19/12/2026 — Fondo durante la navegación
+
+Se añadió un color opaco permanente a la raíz de la app y a la ventana Android, y se precargan en segundo plano los tres fondos de Inicio, Cartas y Perfil. Esto cubre el intervalo en que `gamePainterResource` aún devuelve transparencia. No se modificaron transporte, lógica de partidas ni servidor.
+
+Comprobación real: `:app:assembleDebug :app:testDebugUnitTest` pasó y `git diff --check` no detectó errores. ADB respondió fuera del aislamiento: se instaló el APK, la actividad permaneció abierta y Cofre se dibujó correctamente. Una captura estática no acredita la ausencia de un destello de un fotograma; las partidas reales online/solitario siguen pendientes de comprobación manual.
+
 Actualizado: 25/11/2026
 
 ## Repositorio y recuperación
